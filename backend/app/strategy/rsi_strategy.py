@@ -32,13 +32,16 @@ def evaluate_entry(
     candle_close: float,
     opposite_rsi: float | None,
     is_candle_complete: bool = True,
+    nifty_prev_rsi: float | None = None,
+    nifty_curr_rsi: float | None = None,
 ) -> EntryEvaluation:
     """
     Entry occurs when ALL three conditions are met on the same confirmed candle:
     1. prev_rsi <= 30.0
     2. curr_rsi > 30.0
     3. candle_close > candle_open (green candle)
-    AND opposite option RSI must NOT be > 60.0 (== 60.0 is allowed; None blocks entry).
+    AND NIFTY spot RSI must also recover from <= 30 to > 30 when NIFTY values are supplied.
+    AND PE RSI must NOT be > 60.0 (== 60.0 is allowed; None blocks entry).
     """
     if not is_candle_complete:
         return EntryEvaluation(
@@ -75,6 +78,32 @@ def evaluate_entry(
             opposite_blocked=False,
             opposite_missing=False,
         )
+
+    # Historical built-in strategy confirms both the underlying NIFTY RSI
+    # and the traded CE RSI have recovered above 30 on the same candle.
+    # Optional values preserve compatibility with non-backtest callers until
+    # their live data pipeline supplies the spot RSI pair.
+    if nifty_prev_rsi is not None or nifty_curr_rsi is not None:
+        if nifty_prev_rsi is None or nifty_curr_rsi is None:
+            return EntryEvaluation(
+                condition_met=False,
+                allowed=False,
+                reason="NIFTY spot RSI is missing at the signal timestamp",
+                cross_up_30=True,
+                is_green=is_green,
+                opposite_blocked=False,
+                opposite_missing=False,
+            )
+        if not (nifty_prev_rsi <= 30.0 and nifty_curr_rsi > 30.0):
+            return EntryEvaluation(
+                condition_met=False,
+                allowed=False,
+                reason=f"NIFTY spot RSI did not recover from <= 30 to > 30 (prev={nifty_prev_rsi:.4f}, curr={nifty_curr_rsi:.4f})",
+                cross_up_30=True,
+                is_green=is_green,
+                opposite_blocked=False,
+                opposite_missing=False,
+            )
 
     if not is_green:
         return EntryEvaluation(
