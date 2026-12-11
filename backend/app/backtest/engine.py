@@ -485,14 +485,17 @@ def _run_single_leg_backtest(
 
         # A confirmed signal is queued for the next bar; never filled on its
         # own close. Avoid queuing while an entry/exit is already pending.
-        if marker is None and open_trade is None and pending_entry is None and entry_eval.allowed:
+        # Evaluate the completed candle after applying any open fill. A newly
+        # filled entry can legitimately trigger an exit on this candle's close,
+        # and a position closed at this candle's open can signal a fresh entry.
+        if open_trade is None and pending_entry is None and entry_eval.allowed:
             pending_entry = {
                 "signal_timestamp": candle["timestamp"],
                 "signal_price": float(candle["close"]),
                 "signal_rsi": float(candle["rsi"]),
                 "reason": entry_eval.reason,
             }
-        elif marker is None and open_trade is not None and pending_exit is None and exit_eval.condition_met:
+        elif open_trade is not None and pending_exit is None and exit_eval.condition_met:
             pending_exit = {
                 "signal_timestamp": candle["timestamp"],
                 "signal_price": float(candle["close"]),
