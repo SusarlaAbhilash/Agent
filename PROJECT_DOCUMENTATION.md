@@ -7,7 +7,7 @@ The **NIFTY RSI Options Trading Platform** is a deterministic, full-stack algori
 ### Enforced Trading Scope
 - **Allowed Underlying**: `NIFTY 50` (`NSE_INDEX|Nifty 50`)
 - **Allowed Instruments**: `NIFTY CE` options for execution; `NIFTY PE` is read-only confirmation/filter data and never opens a position (`NSE_FO|...`)
-- **Trading Style**: Options buying only (long calls / long puts)
+- **Trading Style**: Options buying only (long CE calls; PE is filter-only)
 - **Strictly Excluded**: NIFTY futures (`NIFTY FUT`), stock futures, stock options, equity cash trading, and short selling (`strategy.short` when flat is rejected in both live/paper execution and the custom Pine sandbox)
 - **Default Execution Mode**: Paper Trading (`paper_trading = True`, `live_trading_enabled = False`). Live trading requires explicit user enablement in Settings.
 - **No External AI Dependencies**: All signal, aggregation, indicator, and Pine Script calculations run deterministically without AI API calls.
@@ -84,13 +84,13 @@ The **NIFTY RSI Options Trading Platform** is a deterministic, full-stack algori
 
 ### 4.4 Built-In RSI Strategy & Execution Model (`rsi_strategy.py`, `backtest/engine.py`)
 - **Entry Condition** (evaluated on confirmed candles; `is_complete=True`):
-  1. `prev_rsi <= 30.0`
-  2. `curr_rsi > 30.0`
-  3. Green candle (`Close > Open`)
+  1. CE RSI crosses from `prev_rsi <= 30.0` to `curr_rsi > 30.0`.
+  2. NIFTY spot RSI at the same confirmed timestamp also crosses from `prev_rsi <= 30.0` to `curr_rsi > 30.0`.
+  3. The CE candle is green (`Close > Open`).
   4. PE RSI at the **exact same timestamp** has `RSI <= 60.0`. If PE RSI is `> 60.0` or `None` (missing/stale), the CE entry is **blocked** and the exact reason is recorded.
   5. PE is never traded. Only CE positions are created; PE candles remain visible for manual confirmation.
 - **Exit Condition** (CE only; PE RSI never blocks an exit):
-  - `prev_rsi < 60.0` and `curr_rsi >= 60.0` -> exit on that confirmed candle.
+  - `prev_rsi < 60.0` and `curr_rsi >= 60.0` -> exit at the next available candle open.
 - **Price Model**:
   - **Backtest**: Signals are confirmed at candle close and executed at the next available candle's `open`, avoiding same-close look-ahead. A final-candle signal without a following bar is explicitly marked unfilled; open positions without an exit fill remain unresolved. Signal timestamps/prices and execution timestamps/prices are stored separately.
   - **Live/Paper**: Signals trigger order submission immediately after candle confirmation; actual broker fill price (`fill_price`), timestamps (`submitted_at`, `broker_ack_at`, `executed_at`), and charges are stored separately from `signal_candle_timestamp` and `signal_candle_close`.
