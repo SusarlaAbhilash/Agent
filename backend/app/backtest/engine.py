@@ -156,7 +156,7 @@ def _load_candle_series_with_warmup(
         incomplete_reason = r[11] if timeframe == "5m" else None
         curr_rsi = rsi_series[idx]
         prev_rsi = prev_rsi_series[idx]
-        o, h, l, c = float(r[3]), float(r[4]), float(r[5]), float(r[6])
+        o, h, low, c = float(r[3]), float(r[4]), float(r[5]), float(r[6])
         color = "green" if c > o else ("red" if c < o else "doji")
         cp_b = cp_bars[idx]
         lux_b = lux_bars[idx]
@@ -167,7 +167,7 @@ def _load_candle_series_with_warmup(
                 "trading_date": r[2],
                 "open": o,
                 "high": h,
-                "low": l,
+                "low": low,
                 "close": c,
                 "volume": float(r[7]),
                 "oi": float(r[8]) if r[8] is not None else None,
