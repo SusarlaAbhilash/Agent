@@ -410,7 +410,7 @@ def import_1m_dataset(
                     try:
                         o = float(rec["open"])
                         h = float(rec["high"])
-                        l = float(rec["low"])
+                        low = float(rec["low"])
                         c = float(rec["close"])
                         vol = float(rec.get("volume") or 0.0)
                         oi = float(rec["oi"]) if pd.notna(rec.get("oi")) else None
@@ -418,7 +418,7 @@ def import_1m_dataset(
                         invalid_rows += 1
                         continue
 
-                    if o <= 0 or h <= 0 or l <= 0 or c <= 0 or h < max(o, c) or l > min(o, c) or h < l:
+                    if o <= 0 or h <= 0 or low <= 0 or c <= 0 or h < max(o, c) or low > min(o, c) or h < low:
                         invalid_rows += 1
                         continue
 
@@ -466,7 +466,7 @@ def import_1m_dataset(
                             "epoch_sec": int(ts.timestamp()),
                             "open": o,
                             "high": h,
-                            "low": l,
+                            "low": low,
                             "close": c,
                             "volume": vol,
                             "oi": oi,
