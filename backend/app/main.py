@@ -789,6 +789,72 @@ def api_run_backtest_range(req: BacktestRangeRequest, db: Session = Depends(get_
         },
     }
 
+@app.post("/api/backtest/export-range-csv")
+def api_export_backtest_range_csv(
+    req: BacktestRangeRequest,
+    db: Session = Depends(get_db),
+) -> PlainTextResponse:
+    """Export every per-day trade and signal/fill timestamp in a selected date range."""
+    import csv
+    import io
+
+    payload = api_run_backtest_range(req, db)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    columns = [
+        "run_id", "trade_date", "expiry", "timeframe", "trade_number",
+        "instrument_key", "trading_symbol", "option_type", "strike_price", "quantity",
+        "entry_signal_timestamp", "entry_signal_price", "entry_timestamp", "entry_price", "entry_rsi",
+        "exit_signal_timestamp", "exit_signal_price", "exit_timestamp", "exit_price", "exit_rsi",
+        "points", "gross_pnl", "charges", "net_pnl", "unresolved", "unfilled_entry",
+        "entry_explanation", "exit_explanation",
+    ]
+    writer.writerow(columns)
+    for day in payload.get("daily_results", []):
+        for timeframe in day.get("ordered_timeframes", []):
+            section = day.get("sections", {}).get(timeframe, {})
+            for trade in section.get("trades", []):
+                writer.writerow([
+                    trade.get("run_id", ""),
+                    day.get("trade_date", ""),
+                    day.get("expiry", ""),
+                    timeframe,
+                    trade.get("trade_number", ""),
+                    trade.get("instrument_key", ""),
+                    trade.get("trading_symbol", ""),
+                    trade.get("option_type", ""),
+                    trade.get("strike_price", ""),
+                    trade.get("quantity", ""),
+                    trade.get("entry_signal_timestamp", ""),
+                    trade.get("entry_signal_price", ""),
+                    trade.get("entry_timestamp") or "",
+                    trade.get("entry_price") if trade.get("entry_price") is not None else "",
+                    trade.get("entry_rsi", ""),
+                    trade.get("exit_signal_timestamp", ""),
+                    trade.get("exit_signal_price", ""),
+                    trade.get("exit_timestamp") or "",
+                    trade.get("exit_price") if trade.get("exit_price") is not None else "",
+                    trade.get("exit_rsi") if trade.get("exit_rsi") is not None else "",
+                    trade.get("points") if trade.get("points") is not None else "",
+                    trade.get("gross_pnl") if trade.get("gross_pnl") is not None else "",
+                    trade.get("charges", ""),
+                    trade.get("net_pnl") if trade.get("net_pnl") is not None else "",
+                    trade.get("unresolved", False),
+                    trade.get("unfilled_entry", False),
+                    trade.get("entry_explanation", ""),
+                    trade.get("exit_explanation", ""),
+                ])
+    return PlainTextResponse(
+        content=buffer.getvalue(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=backtest_{req.start_date}_{req.end_date}_{req.timeframe_mode}.csv"
+            )
+        },
+    )
+
+
 @app.post("/api/backtest/export-csv")
 def api_export_backtest_csv(req: BacktestRequest, db: Session = Depends(get_db)) -> PlainTextResponse:
     res = api_run_backtest(req, db)
