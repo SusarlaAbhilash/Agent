@@ -53,8 +53,9 @@ const SectionView: React.FC<{
 
   const filteredTrades = section.trades.filter((t) => {
     if (filterType !== "ALL" && t.option_type !== filterType) return false;
+    if (filterOutcome !== "ALL" && t.net_pnl == null) return false;
     if (filterOutcome === "WIN" && (t.net_pnl ?? 0) <= 0) return false;
-    if (filterOutcome === "LOSS" && (t.net_pnl ?? 0) > 0) return false;
+    if (filterOutcome === "LOSS" && (t.net_pnl ?? 0) >= 0) return false;
     return true;
   });
 
@@ -336,12 +337,13 @@ const SectionView: React.FC<{
                 <th className="px-2.5 py-2">Qty</th>
                 <th className="px-2.5 py-2">Net P&amp;L</th>
                 <th className="px-2.5 py-2">Explanation</th>
+                <th className="px-2.5 py-2">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {filteredTrades.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="px-4 py-5 text-center text-slate-400">
+                  <td colSpan={14} className="px-4 py-5 text-center text-slate-400">
                     No trades match the current filter
                   </td>
                 </tr>
@@ -354,7 +356,7 @@ const SectionView: React.FC<{
                     <td className="px-2.5 py-1.5">{t.entry_timestamp ?? "UNFILLED"}</td>
                     <td className="px-2.5 py-1.5">{t.entry_price != null ? t.entry_price.toFixed(2) : "—"}</td>
                     <td className="px-2.5 py-1.5">{t.entry_rsi.toFixed(2)}</td>
-                    <td className="px-2.5 py-1.5">{t.exit_timestamp ?? "UNRESOLVED"}</td>
+                    <td className="px-2.5 py-1.5">{t.unfilled_entry ? "N/A" : t.exit_timestamp ?? "OPEN / UNRESOLVED"}</td>
                     <td className="px-2.5 py-1.5">{t.exit_price != null ? t.exit_price.toFixed(2) : "—"}</td>
                     <td className="px-2.5 py-1.5">{t.exit_rsi != null ? t.exit_rsi.toFixed(2) : "—"}</td>
                     <td className="px-2.5 py-1.5">{t.points != null ? t.points.toFixed(2) : "—"}</td>
@@ -368,6 +370,9 @@ const SectionView: React.FC<{
                     </td>
                     <td className="max-w-xs truncate px-2.5 py-1.5 font-sans" title={`${t.entry_explanation} | ${t.exit_explanation}`}>
                       {t.exit_explanation}
+                    </td>
+                    <td className="px-2.5 py-1.5 font-sans font-semibold">
+                      {t.unfilled_entry ? "ENTRY UNFILLED" : t.unresolved ? "OPEN / NO EXIT" : "CLOSED"}
                     </td>
                   </tr>
                 ))
@@ -821,7 +826,7 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
                 if (!section) return null;
                 return (
                   <details key={tf} className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-                    <summary className="cursor-pointer text-xs font-semibold">{tf} · {section.summary.total_trades} trades · Net ₹{Number(section.summary.net_pnl).toFixed(2)}</summary>
+                    <summary className="cursor-pointer text-xs font-semibold">{tf} · {section.summary.total_trades} closed · {section.summary.unresolved_trades} unresolved · Net ₹{Number(section.summary.net_pnl).toFixed(2)}</summary>
                     <div className="mt-2 overflow-x-auto">
                       <table className="min-w-full text-left text-[11px]">
                         <thead><tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700">
@@ -837,7 +842,7 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
                             <td className="p-2">{trade.exit_price == null ? "—" : Number(trade.exit_price).toFixed(2)}</td>
                             <td className="p-2">{trade.quantity}</td>
                             <td className="p-2">{trade.net_pnl == null ? "—" : `₹${Number(trade.net_pnl).toFixed(2)}`}</td>
-                            <td className="p-2">{trade.unresolved ? "UNRESOLVED" : "CLOSED"}</td>
+                            <td className="p-2">{trade.unfilled_entry ? "ENTRY UNFILLED" : trade.unresolved ? "OPEN / NO EXIT" : "CLOSED"}</td>
                           </tr>
                         ))}</tbody>
                       </table>
