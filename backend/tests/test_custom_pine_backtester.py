@@ -16,6 +16,7 @@ from app.db.session import get_db
 from app.main import app
 from app.pine_engine.backtester import run_custom_pine_backtest
 from app.pine_engine.parser import compile_pine_script
+from app.pine_engine.runtime import execute_pine_on_candles
 
 
 def _seed_two_option_legs(tmp_path: Path):
@@ -247,3 +248,65 @@ plotshape(exitCond, title="ExitSig")
         assert parity_resp.json()["status"] == "PASS"
     finally:
         app.dependency_overrides.clear()
+
+
+
+def test_pine_warmup_bars_do_not_open_positions_before_requested_start():
+    source = """//@version=5
+strategy("Range-isolated strategy")
+if close > 10
+    strategy.entry("L", strategy.long)
+if close < 5
+    strategy.close("L")
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    timestamps = [
+        datetime(2025, 11, 25, 15, 27, tzinfo=IST),
+        datetime(2025, 11, 26, 9, 15, tzinfo=IST),
+        datetime(2025, 11, 26, 9, 16, tzinfo=IST),
+        datetime(2025, 11, 26, 9, 17, tzinfo=IST),
+        datetime(2025, 11, 26, 9, 18, tzinfo=IST),
+    ]
+    prices = [
+        (19.0, 20.0),
+        (19.0, 20.0),
+        (21.0, 22.0),
+        (21.0, 4.0),
+        (3.0, 4.0),
+    ]
+    candles = []
+    for index, (timestamp, (open_price, close)) in enumerate(zip(timestamps, prices)):
+        candles.append({
+            "timestamp": timestamp.isoformat(),
+            "epoch_sec": int(timestamp.timestamp()),
+            "trading_date": timestamp.date().isoformat(),
+            "open": open_price,
+            "high": max(open_price, close) + 1.0,
+            "low": min(open_price, close) - 1.0,
+            "close": close,
+            "volume": 1000.0,
+            "oi": None,
+        })
+
+    result = execute_pine_on_candles(
+        compiled=compiled,
+        candles=candles,
+        instrument_meta={
+            "instrument_key": "NSE_FO|12345|02-12-2025",
+            "trading_symbol": "NIFTY 25800 CE 02 DEC 25",
+            "instrument_type": "CE",
+            "option_type": "CE",
+            "strike_price": 25800.0,
+            "expiry": "2025-12-02",
+            "lot_size": 65,
+        },
+        trade_start_epoch=candles[1]["epoch_sec"],
+    )
+
+    assert len(result["trades"]) == 1
+    trade = result["trades"][0]
+    assert trade["entry_signal_candle"] == candles[1]["timestamp"]
+    assert trade["entry_fill_time"] == candles[2]["timestamp"]
+    assert trade["exit_fill_time"] == candles[4]["timestamp"]
