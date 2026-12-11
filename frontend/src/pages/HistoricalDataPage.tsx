@@ -410,6 +410,8 @@ export const HistoricalDataPage: React.FC = () => {
               <tr>
                 <th className="px-3 py-2">Job ID</th>
                 <th className="px-3 py-2">Status</th>
+                <th className="px-3 py-2">Date Range</th>
+                <th className="px-3 py-2">Files</th>
                 <th className="px-3 py-2">Version</th>
                 <th className="px-3 py-2">Inserted</th>
                 <th className="px-3 py-2">Duplicates</th>
@@ -422,6 +424,8 @@ export const HistoricalDataPage: React.FC = () => {
                 <tr key={j.job_id}>
                   <td className="px-3 py-1.5">{j.job_id}</td>
                   <td className="px-3 py-1.5 font-bold">{j.status}</td>
+                  <td className="px-3 py-1.5">{j.details?.requested_period?.start || "All"} – {j.details?.requested_period?.end || "Latest"}</td>
+                  <td className="px-3 py-1.5" title={(j.source_files || []).join("\n")}>{(j.source_files || []).length}</td>
                   <td className="px-3 py-1.5">{j.source_version}</td>
                   <td className="px-3 py-1.5">{j.records_inserted}</td>
                   <td className="px-3 py-1.5">{j.records_duplicates}</td>
