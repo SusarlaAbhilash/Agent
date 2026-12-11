@@ -1,6 +1,6 @@
 # NIFTY RSI Options Trading Platform
 
-A full-stack algorithmic trading, historical 1m-to-5m aggregation, backtesting, manual verification, and trade-management platform exclusively for **NIFTY 50 Call Options Buying (CE only; PE is a filter only)**.
+A full-stack algorithmic trading, historical 1m-to-5m aggregation, backtesting, manual verification, and trade-management platform exclusively for **NIFTY 50 Options Buying (CE & PE)**.
 
 ## Core Architecture
 
