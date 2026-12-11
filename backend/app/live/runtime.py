@@ -313,6 +313,7 @@ class LivePlatformRuntime:
                             "instrument_key": row.instrument_key,
                             "trading_symbol": row.trading_symbol,
                             "timestamp": row.timestamp,
+                            "epoch_sec": row.epoch_sec,
                             "open": row.open,
                             "high": row.high,
                             "low": row.low,
@@ -337,11 +338,7 @@ class LivePlatformRuntime:
                         candle = _to_dict(history_row)
                         if candle is not None:
                             history_by_key.setdefault(history_row.instrument_key, []).append(candle)
-                    for key, symbol in (
-                        (UNDERLYING_KEY, "NIFTY 50"),
-                        (self.selected_ce.instrument_key, self.selected_ce.trading_symbol),
-                        (self.selected_pe.instrument_key, self.selected_pe.trading_symbol),
-                    ):
+                    for key in history_keys:
                         self.signal_engine.seed_instrument_history(history_by_key.get(key, []))
 
                     spot_rows = db.scalars(
