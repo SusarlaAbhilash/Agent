@@ -22,6 +22,7 @@ export const HistoricalDataPage: React.FC = () => {
   const [uploading, setUploading] = useState(false);
   const [inspectResult, setInspectResult] = useState<any>(null);
   const [jobs, setJobs] = useState<any>({ import_jobs: [], aggregation_jobs: [] });
+  const [coverageSummary, setCoverageSummary] = useState<any>(null);
   const [reports, setReports] = useState<any[]>([]);
   const [repositoryDataset, setRepositoryDataset] = useState<any | null>(null);
   const [repositoryLoading, setRepositoryLoading] = useState(false);
@@ -31,6 +32,7 @@ export const HistoricalDataPage: React.FC = () => {
   const refresh = () => {
     api.getImportJobs().then(setJobs).catch(() => {});
     api.getValidationReports().then(setReports).catch(() => {});
+    api.getHistoricalCoverage().then(setCoverageSummary).catch(() => {});
   };
 
   const refreshRepositoryDataset = () => {
@@ -124,6 +126,34 @@ export const HistoricalDataPage: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold">Actual Database Coverage · Imported 1-Minute Candles</h2>
+            <p className="mt-1 text-[11px] text-slate-500">This reflects rows saved in the database, not just files present in the repository.</p>
+          </div>
+          <button onClick={refresh} className="rounded border border-slate-300 px-3 py-1.5 text-xs font-semibold dark:border-slate-700">Refresh coverage</button>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-lg bg-slate-50 p-2 dark:bg-slate-950">
+            <div className="text-[10px] text-slate-500">Trading days</div>
+            <div className="font-mono text-lg font-bold">{coverageSummary?.trading_days ?? "—"}</div>
+          </div>
+          <div className="rounded-lg bg-slate-50 p-2 dark:bg-slate-950">
+            <div className="text-[10px] text-slate-500">Saved 1m candles</div>
+            <div className="font-mono text-lg font-bold">{Number(coverageSummary?.total_1m_candles || 0).toLocaleString("en-IN")}</div>
+          </div>
+          <div className="rounded-lg bg-slate-50 p-2 dark:bg-slate-950">
+            <div className="text-[10px] text-slate-500">First imported date</div>
+            <div className="font-mono text-sm font-bold">{coverageSummary?.first_date || "—"}</div>
+          </div>
+          <div className="rounded-lg bg-slate-50 p-2 dark:bg-slate-950">
+            <div className="text-[10px] text-slate-500">Latest imported date</div>
+            <div className="font-mono text-sm font-bold">{coverageSummary?.last_date || "—"}</div>
+          </div>
+        </div>
+      </div>
+
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -282,6 +312,7 @@ export const HistoricalDataPage: React.FC = () => {
             Upload additional Upstox 1-minute candles for a few days, months, or multiple years.
             The original files are retained under DATA_DIR/uploads. New candles are appended to the existing database;
             duplicate instrument + timestamp records are skipped, never overwritten. Affected 5-minute candles are regenerated automatically.
+            Option files must include instrument_key, trading_symbol, strike_price, option_type and expiry. Raw Upstox JSON must carry instrument_key and trading_symbol in its root/meta metadata.
           </p>
           <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
             <div>
