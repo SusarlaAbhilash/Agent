@@ -111,7 +111,7 @@ def execute_pine_on_candles(
     tick_size = float(meta.get("tick_size") or exec_cfg.get("tick_size") or 0.05)
     if tick_size <= 0:
         raise PineRuntimeError("Instrument tick_size must be greater than zero")
-    configured_qty = int(qty_override) if qty_override else (int(lots_override) * lot_size if lots_override else None)
+    configured_qty = int(qty_override) if qty_override else (int(lots_override) * lot_size if lots_override and int(lots_override) > 0 else None)
 
     process_on_close = bool(
         exec_cfg.get("execution_model") == "signal_candle_close"
@@ -184,12 +184,19 @@ def execute_pine_on_candles(
         return None
 
     def _resolve_order_qty(qty_arg: Any) -> int:
+        # Pine's explicit qty is a contract/lot count and takes precedence over
+        # the UI's default-lot override. Convert option contracts to exchange units.
+        if qty_arg is not None and not _is_na(qty_arg) and float(qty_arg) > 0:
+            return int(round(float(qty_arg))) * lot_size
         if configured_qty is not None and configured_qty > 0:
             return configured_qty
-        if qty_arg is not None and not _is_na(qty_arg) and float(qty_arg) > 0:
-            return int(round(float(qty_arg)))
+        qty_type = str(compiled.strategy_meta.get("default_qty_type", "strategy.fixed"))
+        if qty_type != "strategy.fixed":
+            raise PineRuntimeError(
+                f"default_qty_type={qty_type} is not supported. Use strategy.fixed or set a positive Lots override."
+            )
         def_qty = float(compiled.strategy_meta.get("default_qty_value", 1.0))
-        return max(1, int(round(def_qty)) * lot_size if def_qty <= 10 else int(round(def_qty)))
+        return max(1, int(round(def_qty))) * lot_size
 
     def _fill_entry(order: dict[str, Any], fill_bar: dict[str, Any], fill_idx: int, fill_px: float) -> None:
         nonlocal open_position
