@@ -117,6 +117,7 @@ export interface BacktestTrade {
   entry_explanation: string;
   exit_explanation: string;
   unresolved: boolean;
+  unfilled_entry?: boolean;
 }
 
 export interface NoTradeReport {
