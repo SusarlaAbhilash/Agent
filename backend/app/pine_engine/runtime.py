@@ -21,7 +21,6 @@ from app.pine_engine.parser import (
     BoolLit,
     CallNode,
     CompiledScript,
-    Diagnostic,
     ExprStmt,
     IdentNode,
     IfStmt,
@@ -868,7 +867,6 @@ def execute_pine_on_candles(
             trail_active_at_open = bool(open_position.get("trail_active"))
             previous_trail_stop = open_position.get("trail_stop_price")
             activation_price = open_position.get("trail_activation_price")
-            trail_offset_price = open_position.get("trail_offset_price")
             high_first = abs(o - h) < abs(o - l)
 
             def _combined_stop() -> float | None:
