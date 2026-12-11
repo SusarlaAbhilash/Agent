@@ -1,6 +1,7 @@
 """FastAPI entry point for the NIFTY RSI Options Trading Platform."""
 from __future__ import annotations
 
+import json
 import shutil
 import threading
 import uuid
@@ -199,6 +200,27 @@ def api_import_local(req: ImportLocalRequest) -> dict[str, Any]:
         )
 
 
+def _classify_historical_uploads(paths: list[Path]) -> tuple[list[Path], Path | None, Path | None, list[str]]:
+    """Separate candle files from metadata/report files in a multi-file upload."""
+    candle_files: list[Path] = []
+    manifest_path: Path | None = None
+    mapping_path: Path | None = None
+    ignored: list[str] = []
+    for path in paths:
+        name = path.name.lower().replace("_", " ").replace("-", " ")
+        if "contract manifest" in name or name.startswith("manifest "):
+            manifest_path = path
+        elif "daily atm mapping" in name or "atm mapping" in name:
+            mapping_path = path
+        elif "run summary" in name or name.endswith("summary.json"):
+            ignored.append(path.name)
+        elif ("nifty fut" in name or "future" in name) and path.suffix.lower() == ".csv":
+            ignored.append(path.name)
+        else:
+            candle_files.append(path)
+    return candle_files, manifest_path, mapping_path, ignored
+
+
 @app.post("/api/historical/upload")
 async def api_upload_historical(
     background_tasks: BackgroundTasks,
@@ -207,20 +229,61 @@ async def api_upload_historical(
     settings = get_settings()
     upload_dir = settings.data_dir / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
-    saved_paths: list[str] = []
-    for f in files:
-        dest = upload_dir / (f.filename or f"upload_{uuid.uuid4().hex[:8]}.csv")
+    saved_paths: list[Path] = []
+    for upload in files:
+        safe_name = Path(upload.filename or f"upload_{uuid.uuid4().hex[:8]}.csv").name
+        dest = upload_dir / safe_name
+        if dest.exists():
+            dest = upload_dir / f"{dest.stem}_{uuid.uuid4().hex[:8]}{dest.suffix}"
         with dest.open("wb") as out:
-            shutil.copyfileobj(f.file, out)
-        saved_paths.append(str(dest))
+            shutil.copyfileobj(upload.file, out)
+        saved_paths.append(dest)
+
+    candle_files, manifest_path, mapping_path, ignored_files = _classify_historical_uploads(saved_paths)
+    if not candle_files:
+        raise HTTPException(
+            status_code=400,
+            detail="No candle data file was uploaded. Select NIFTY spot and/or NIFTY options 1-minute CSV files.",
+        )
+
+    # Validate materialization before returning ACCEPTED. This prevents LFS
+    # pointer text or summary/metadata CSVs from being mistaken for candles.
+    for candidate in candle_files:
+        try:
+            inspect_historical_file(candidate)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Cannot import {candidate.name}: {exc}") from exc
+    for metadata_file in (manifest_path, mapping_path):
+        if metadata_file is not None:
+            try:
+                inspect_historical_file(metadata_file)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Cannot read metadata {metadata_file.name}: {exc}") from exc
+
+    data_paths = [str(path) for path in candle_files]
+    manifest_arg = str(manifest_path) if manifest_path else None
+    mapping_arg = str(mapping_path) if mapping_path else None
 
     def _run_upload_import() -> None:
         factory = get_session_factory()
         with factory() as session:
-            import_1m_dataset(session, file_paths=saved_paths)
+            import_1m_dataset(
+                session,
+                file_paths=data_paths,
+                manifest_path=manifest_arg,
+                atm_mapping_path=mapping_arg,
+            )
 
     background_tasks.add_task(_run_upload_import)
-    return {"status": "ACCEPTED", "files": saved_paths}
+    return {
+        "status": "ACCEPTED",
+        "files": [str(path) for path in saved_paths],
+        "candle_files": [path.name for path in candle_files],
+        "manifest_file": manifest_path.name if manifest_path else None,
+        "mapping_file": mapping_path.name if mapping_path else None,
+        "ignored_files": ignored_files,
+        "message": "Candle files will be imported; manifest and daily ATM mapping will be loaded as metadata.",
+    }
 
 
 @app.get("/api/historical/jobs")
