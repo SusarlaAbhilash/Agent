@@ -360,14 +360,14 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
               position: "belowBar",
               color: "#16a34a",
               shape: "arrowUp",
-              text: `BUY @ ${c.close.toFixed(1)}`,
+              text: `BUY @ ${(c.execution_price ?? c.open).toFixed(1)}`,
             }
           : {
               time: c.epoch_sec as UTCTimestamp,
               position: "aboveBar",
               color: "#dc2626",
               shape: "arrowDown",
-              text: `EXIT @ ${c.close.toFixed(1)}`,
+              text: `EXIT @ ${(c.execution_price ?? c.open).toFixed(1)}`,
             }
       );
 
