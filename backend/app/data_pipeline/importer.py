@@ -257,7 +257,6 @@ def import_manifest_and_mapping(
                     "lot_size": int(rec.get("lot_size") or 75),
                     "exchange_token": str(rec.get("exchange_token", "")),
                     "source_api": str(rec.get("source_api", "")),
-                    "is_active": False,
                     "verified": str(rec.get("status", "ok")).lower() == "ok",
                 }
             )
