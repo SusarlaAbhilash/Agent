@@ -145,7 +145,11 @@ def _is_excluded_instrument(instrument_key: str, trading_symbol: str, option_typ
         return True
     if key_u == UNDERLYING_KEY.upper() or "NIFTY 50" in sym_u:
         return False
-    if opt_u in {"CE", "PE"} and ("NIFTY" in sym_u or key_u.startswith("NSE_FO|")):
+    # NSE_FO keys are used by NIFTY and many stock/index derivatives; the
+    # exchange segment alone is NOT proof that a contract belongs to NIFTY 50.
+    # Keep only the NIFTY 50 weekly/monthly option symbol family.
+    excluded_index_tokens = ("BANKNIFTY", "NIFTY BANK", "FINNIFTY", "MIDCPNIFTY", "SENSEX", "BANKEX")
+    if opt_u in {"CE", "PE"} and sym_u.startswith("NIFTY ") and not any(token in sym_u for token in excluded_index_tokens):
         return False
     return True
 
