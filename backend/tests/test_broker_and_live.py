@@ -261,7 +261,6 @@ def test_daily_capital_limit_counts_closed_trades():
         assert reason.startswith("Daily capital limit")
 
 def test_live_rsi_history_seed_matches_wilder_for_1m_and_5m():
-    Session = _setup_db()
     engine = LiveSignalEngine(execution_engine=ExecutionEngine(broker=PaperBrokerAdapter()))
     start = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
     candles = []
