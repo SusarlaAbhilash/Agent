@@ -148,3 +148,63 @@ def test_live_signal_engine_dedup_and_5m_confirmation():
                 pe_candle={"instrument_key": "PE_1", "trading_symbol": "NIFTY 25800 PE", "timestamp": ts, "open": 140, "high": 142, "low": 139, "close": 141, "volume": 100},
             )
             assert dup_out["ce_1m"] is None
+
+
+
+def test_live_engine_can_enter_both_ce_and_pe_when_spot_and_opposite_filters_pass():
+    Session = _setup_db()
+    broker = PaperBrokerAdapter()
+    execution = ExecutionEngine(broker=broker)
+    signal_engine = LiveSignalEngine(execution_engine=execution)
+
+    ce_meta = {
+        "instrument_key": "CE_LIVE",
+        "trading_symbol": "NIFTY 25800 CE",
+        "option_type": "CE",
+        "strike_price": 25800.0,
+        "expiry": "2025-12-02",
+    }
+    pe_meta = {
+        "instrument_key": "PE_LIVE",
+        "trading_symbol": "NIFTY 25800 PE",
+        "option_type": "PE",
+        "strike_price": 25800.0,
+        "expiry": "2025-12-02",
+    }
+    start = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+
+    with Session() as db:
+        latest = None
+        for index in range(16):
+            timestamp = (start + timedelta(minutes=index)).isoformat()
+            # 14 consecutive down moves seed RSI below 30; the next strong
+            # green recovery candle crosses above 30 on all three synchronized series.
+            close = 200.0 - (index * 2.0) if index < 15 else 197.0
+            open_price = close - 5.0 if index == 15 else close
+            candle = {
+                "timestamp": timestamp,
+                "open": open_price,
+                "high": max(open_price, close) + 1.0,
+                "low": min(open_price, close) - 1.0,
+                "close": close,
+                "volume": 1000.0,
+            }
+            latest = signal_engine.process_confirmed_minute_bar_bundle(
+                db,
+                active_timeframe="1m",
+                nifty_candle={
+                    **candle,
+                    "instrument_key": "NSE_INDEX|Nifty 50",
+                    "trading_symbol": "NIFTY 50",
+                },
+                ce_contract=ce_meta,
+                ce_candle={**candle, "instrument_key": "CE_LIVE", "trading_symbol": "NIFTY 25800 CE"},
+                pe_contract=pe_meta,
+                pe_candle={**candle, "instrument_key": "PE_LIVE", "trading_symbol": "NIFTY 25800 PE"},
+            )
+
+        assert latest is not None
+        entries = [event for event in latest["events"] if event["type"] == "ENTRY"]
+        assert {event["result"]["option_type"] for event in entries} == {"CE", "PE"}
+        positions = db.scalars(select(OpenPosition)).all()
+        assert {position.option_type for position in positions} == {"CE", "PE"}
