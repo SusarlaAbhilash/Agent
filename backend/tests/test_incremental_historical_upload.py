@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import create_engine, select, func
+from sqlalchemy.orm import sessionmaker
+
+from app.config import IST
+from app.data_pipeline.importer import import_1m_dataset
+from app.db.base import Base
+from app.db.models import DataImportJob, GeneratedFiveMinCandle, HistoricalCandle
+
+
+def _write_spot_csv(path: Path, trading_dates: list[str]) -> Path:
+    rows = ["timestamp,open,high,low,close,volume,oi,instrument_key,trading_symbol"]
+    for trading_date in trading_dates:
+        start = datetime.fromisoformat(f"{trading_date}T09:15:00").replace(tzinfo=IST)
+        for minute in range(5):
+            ts = (start + timedelta(minutes=minute)).isoformat()
+            close = 25000.0 + minute
+            rows.append(
+                f"{ts},{close - 0.5},{close + 1},{close - 1},{close},1000,,"
+                f"NSE_INDEX|Nifty 50,NIFTY 50"
+            )
+    path.write_text("\n".join(rows), encoding="utf-8")
+    return path
+
+
+def test_incremental_multi_year_import_appends_and_deduplicates_without_overwrite(tmp_path: Path):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'incremental.db').as_posix()}", future=True)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+
+    old_day = "2024-12-02"
+    new_day = "2026-12-02"
+    outside_range_day = "2027-12-02"
+    first_file = _write_spot_csv(tmp_path / "year_one.csv", [old_day])
+    append_file = _write_spot_csv(
+        tmp_path / "years_two_three.csv",
+        [old_day, new_day, outside_range_day],
+    )
+
+    with Session() as db:
+        first = import_1m_dataset(
+            db,
+            file_paths=[first_file],
+            job_id="imp_incremental_first",
+        )
+        assert first["records_inserted"] == 5
+
+        appended = import_1m_dataset(
+            db,
+            file_paths=[append_file],
+            start_date=new_day,
+            end_date=new_day,
+            timestamp_convention="candle_start",
+            job_id="imp_incremental_append",
+        )
+        assert appended["records_inserted"] == 5
+        assert appended["records_duplicates"] == 0
+        assert appended["aggregation"]["generated_5m_count"] == 1
+
+        repeated = import_1m_dataset(
+            db,
+            file_paths=[_write_spot_csv(tmp_path / "repeat.csv", [new_day])],
+            job_id="imp_incremental_repeat",
+        )
+        assert repeated["records_inserted"] == 0
+        assert repeated["records_duplicates"] == 5
+
+        total_1m = db.scalar(select(func.count(HistoricalCandle.id)))
+        total_5m = db.scalar(select(func.count(GeneratedFiveMinCandle.id)))
+        imported_dates = db.scalars(
+            select(HistoricalCandle.trading_date).distinct().order_by(HistoricalCandle.trading_date)
+        ).all()
+        original_old_day = db.scalars(
+            select(HistoricalCandle).where(HistoricalCandle.trading_date == old_day)
+        ).all()
+        append_job = db.scalar(
+            select(DataImportJob).where(DataImportJob.job_id == "imp_incremental_append")
+        )
+
+        assert total_1m == 10
+        assert total_5m == 2
+        assert imported_dates == [old_day, new_day]
+        assert len(original_old_day) == 5
+        assert append_job is not None
+        assert append_job.status == "COMPLETED"
+        assert append_job.details_json["requested_period"] == {"start": new_day, "end": new_day}
+        assert append_job.details_json["timestamp_convention"] == "candle_start"
+        assert append_job.details_json["touched_dates"] == [new_day]
+
+    engine.dispose()
+
+
+def test_candle_end_upload_convention_shifts_to_candle_start(tmp_path: Path):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'candle_end.db').as_posix()}", future=True)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    file_path = tmp_path / "candle_end.csv"
+    start = datetime(2026, 12, 2, 9, 16, tzinfo=IST)
+    rows = ["timestamp,open,high,low,close,volume,instrument_key"]
+    for minute in range(5):
+        ts = (start + timedelta(minutes=minute)).isoformat()
+        rows.append(f"{ts},100,101,99,100,10,NSE_INDEX|Nifty 50")
+    file_path.write_text("\n".join(rows), encoding="utf-8")
+
+    with Session() as db:
+        result = import_1m_dataset(
+            db,
+            file_paths=[file_path],
+            timestamp_convention="candle_end",
+            job_id="imp_candle_end",
+        )
+        assert result["records_inserted"] == 5
+        first_candle = db.scalar(
+            select(HistoricalCandle).order_by(HistoricalCandle.epoch_sec.asc())
+        )
+        assert first_candle is not None
+        assert first_candle.timestamp == "2026-12-02T09:15:00+05:30"
+
+    engine.dispose()
