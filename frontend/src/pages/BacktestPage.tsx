@@ -517,6 +517,26 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
     }
   };
 
+  const handleExportRangeCsv = async () => {
+    try {
+      const csv = await api.exportBacktestRangeCsv({
+        start_date: rangeStartDate,
+        end_date: rangeEndDate,
+        all_strikes: true,
+        timeframe_mode: timeframeMode,
+      });
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `nifty_rsi_backtest_${rangeStartDate}_${rangeEndDate}_${timeframeMode}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
   const loadRangeDayCharts = async (day: any) => {
     setLoading(true);
     setError(null);
@@ -797,10 +817,15 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
               <h2 className="text-base font-bold">Multi-Day Backtest Results</h2>
               <p className="text-xs text-slate-500">{rangeResults.start_date} to {rangeResults.end_date} · {rangeResults.completed_trading_days} of {rangeResults.requested_trading_days} trading days processed</p>
             </div>
-            <div className="flex flex-wrap gap-3 text-xs font-mono">
-              {Object.entries(rangeResults.summary || {}).map(([tf, stats]: [string, any]) => (
+            <div className="flex flex-wrap items-center gap-3">
+              <button onClick={handleExportRangeCsv} className="rounded border border-slate-300 px-3 py-1.5 text-xs font-semibold dark:border-slate-700">
+                Export All Days CSV
+              </button>
+              <div className="flex flex-wrap gap-3 text-xs font-mono">
+                {Object.entries(rangeResults.summary || {}).map(([tf, stats]: [string, any]) => (
                 <span key={tf} className="rounded bg-slate-100 px-2 py-1 dark:bg-slate-800">{tf}: {stats.trades} closed · {stats.unresolved_trades || 0} unresolved · ₹{Number(stats.net_pnl).toFixed(2)}</span>
-              ))}
+                ))}
+              </div>
             </div>
           </div>
           {rangeResults.skipped_dates?.length > 0 && (
