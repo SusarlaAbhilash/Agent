@@ -98,13 +98,14 @@ def test_import_backtest_both_no_lookahead_and_api(tmp_path: Path):
         assert t0["entry_rsi"] > 30.0
         assert t0["exit_rsi"] >= 60.0
 
-        # Manual verification candle at entry timestamp MUST match trade entry price & RSI
+        # Signals are confirmed at candle close and filled at the next candle open.
         ce_candles_1m = sec_1m["ce_charts"]["25800"]["candles"]
         entry_candle = next(c for c in ce_candles_1m if c["timestamp"] == t0["entry_timestamp"])
-        assert entry_candle["close"] == t0["entry_price"]
-        assert entry_candle["rsi"] == t0["entry_rsi"]
+        entry_signal = next(c for c in ce_candles_1m if c["timestamp"] == t0["entry_signal_timestamp"])
+        assert entry_candle["open"] == t0["entry_price"]
+        assert entry_signal["close"] == t0["entry_signal_price"]
         assert entry_candle["marker"] == "ENTRY"
-        assert entry_candle["entry_allowed"] is True
+        assert entry_signal["entry_allowed"] is True
 
         # PE produced no trade -> explicit no-trade message present
         assert any(r["option_type"] == "PE" for r in sec_1m["no_trade_reports"])
