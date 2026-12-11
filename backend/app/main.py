@@ -472,26 +472,61 @@ def api_backtest_readiness(
     expiry: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    latest_report = db.scalar(select(DataValidationReport).order_by(DataValidationReport.created_at.desc()).limit(1))
-    spot_1m = db.scalar(
-        select(func.count(HistoricalCandle.id)).where(HistoricalCandle.instrument_key == UNDERLYING_KEY)
-        .where(HistoricalCandle.trading_date == trade_date if trade_date else True)
-    ) or 0
-    spot_5m = db.scalar(
-        select(func.count(GeneratedFiveMinCandle.id)).where(GeneratedFiveMinCandle.instrument_key == UNDERLYING_KEY)
-        .where(GeneratedFiveMinCandle.trading_date == trade_date if trade_date else True)
-    ) or 0
-    opt_1m = db.scalar(
-        select(func.count(HistoricalCandle.id)).where(HistoricalCandle.option_type.in_(["CE", "PE"]))
-        .where(HistoricalCandle.trading_date == trade_date if trade_date else True)
-    ) or 0
-    exp_verified = bool(
-        db.scalar(select(HistoricalExpiry).where(HistoricalExpiry.expiry_date == expiry)) if expiry else False
+    latest_report = None
+    if not trade_date:
+        latest_report = db.scalar(select(DataValidationReport).order_by(DataValidationReport.created_at.desc()).limit(1))
+
+    spot_q = select(func.count(HistoricalCandle.id)).where(HistoricalCandle.instrument_key == UNDERLYING_KEY)
+    spot5_q = select(func.count(GeneratedFiveMinCandle.id)).where(GeneratedFiveMinCandle.instrument_key == UNDERLYING_KEY)
+    options_q = (
+        select(func.count(HistoricalCandle.id))
+        .where(HistoricalCandle.option_type.in_(["CE", "PE"]))
+        .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
     )
+    if trade_date:
+        spot_q = spot_q.where(HistoricalCandle.trading_date == trade_date)
+        spot5_q = spot5_q.where(GeneratedFiveMinCandle.trading_date == trade_date)
+        options_q = options_q.where(HistoricalCandle.trading_date == trade_date)
+    if expiry:
+        options_q = options_q.where(HistoricalCandle.expiry == expiry)
+
+    spot_1m = db.scalar(spot_q) or 0
+    spot_5m = db.scalar(spot5_q) or 0
+    opt_1m = db.scalar(options_q) or 0
+
+    if trade_date and expiry:
+        mapped_for_day = db.scalar(
+            select(DailyAtmMapping.id)
+            .where(DailyAtmMapping.trade_date == trade_date)
+            .where(DailyAtmMapping.expiry == expiry)
+            .limit(1)
+        )
+        contract_for_day = db.scalar(
+            select(HistoricalCandle.id)
+            .where(HistoricalCandle.trading_date == trade_date)
+            .where(HistoricalCandle.expiry == expiry)
+            .where(HistoricalCandle.option_type.in_(["CE", "PE"]))
+            .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
+            .limit(1)
+        )
+        exp_verified = bool(mapped_for_day or contract_for_day)
+    else:
+        exp_verified = bool(
+            db.scalar(select(HistoricalExpiry).where(HistoricalExpiry.expiry_date == expiry)) if expiry else False
+        )
+
+    one_m_status = "PASS" if spot_1m > 0 else "FAIL"
+    five_m_status = "PASS" if spot_5m > 0 else "FAIL"
+    rsi_status = "PASS" if spot_1m >= 15 else "FAIL"
+    if latest_report:
+        one_m_status = latest_report.aggregation_status
+        five_m_status = latest_report.aggregation_status
+        rsi_status = latest_report.rsi_validation_status
+
     return {
-        "one_m_data_validation": latest_report.aggregation_status if latest_report else ("PASS" if spot_1m > 0 else "FAIL"),
-        "five_m_aggregation_validation": latest_report.aggregation_status if latest_report else ("PASS" if spot_5m > 0 else "FAIL"),
-        "rsi_readiness": latest_report.rsi_validation_status if latest_report else ("PASS" if spot_1m >= 15 else "FAIL"),
+        "one_m_data_validation": one_m_status,
+        "five_m_aggregation_validation": five_m_status,
+        "rsi_readiness": rsi_status,
         "historical_expiry_mapping": "PASS" if (exp_verified or not expiry) else "FAIL",
         "contract_availability": "PASS" if opt_1m > 0 else "FAIL",
         "counts": {"spot_1m": spot_1m, "spot_5m": spot_5m, "option_1m": opt_1m},
