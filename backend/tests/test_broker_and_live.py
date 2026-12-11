@@ -205,6 +205,9 @@ def test_live_engine_can_enter_both_ce_and_pe_when_spot_and_opposite_filters_pas
 
         assert latest is not None
         entries = [event for event in latest["events"] if event["type"] == "ENTRY"]
-        assert {event["result"]["option_type"] for event in entries} == {"CE", "PE"}
+        assert len(entries) == 2
+        orders = db.scalars(select(Order)).all()
+        assert {order.option_type for order in orders} == {"CE", "PE"}
+        assert all(order.status == "FILLED" for order in orders)
         positions = db.scalars(select(OpenPosition)).all()
         assert {position.option_type for position in positions} == {"CE", "PE"}
