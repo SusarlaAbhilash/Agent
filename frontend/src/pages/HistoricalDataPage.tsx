@@ -19,6 +19,8 @@ export const HistoricalDataPage: React.FC = () => {
   const [inspectResult, setInspectResult] = useState<any>(null);
   const [jobs, setJobs] = useState<any>({ import_jobs: [], aggregation_jobs: [] });
   const [reports, setReports] = useState<any[]>([]);
+  const [repositoryDataset, setRepositoryDataset] = useState<any | null>(null);
+  const [repositoryLoading, setRepositoryLoading] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,11 +29,32 @@ export const HistoricalDataPage: React.FC = () => {
     api.getValidationReports().then(setReports).catch(() => {});
   };
 
+  const refreshRepositoryDataset = () => {
+    api.getRepositoryHistoricalDataset().then(setRepositoryDataset).catch(() => {});
+  };
+
   useEffect(() => {
     refresh();
+    refreshRepositoryDataset();
     const id = setInterval(refresh, 4000);
     return () => clearInterval(id);
   }, []);
+
+  const handleImportRepositoryDataset = async () => {
+    setRepositoryLoading(true);
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await api.importRepositoryHistoricalDataset();
+      setMsg(`Repository import started: ${res.requested_period?.start || "full history"} to ${res.requested_period?.end || "latest"}; 5-minute aggregation and validation will run automatically.`);
+      refresh();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setRepositoryLoading(false);
+      refreshRepositoryDataset();
+    }
+  };
 
   const handleInspect = async (p: string) => {
     setError(null);
@@ -75,8 +98,72 @@ export const HistoricalDataPage: React.FC = () => {
     }
   };
 
+  const report = repositoryDataset?.report_summary;
+  const coverage = report?.options_coverage;
+  const datasetFiles = repositoryDataset?.files || {};
+
   return (
     <div className="space-y-4">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold">Repository Historical Dataset · 1-Minute</h2>
+            <p className="mt-1 text-xs text-slate-500">{repositoryDataset?.directory || "Checking historical_data/output_1m…"}</p>
+          </div>
+          <button onClick={refreshRepositoryDataset} className="rounded border border-slate-300 px-3 py-1.5 text-xs font-semibold dark:border-slate-700">
+            Refresh dataset status
+          </button>
+        </div>
+        {report && (
+          <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-lg bg-slate-50 p-2 dark:bg-slate-950">
+              <div className="text-[10px] text-slate-500">Trading days with options</div>
+              <div className="font-mono text-lg font-bold">{coverage?.trading_days_with_option_contracts ?? "—"}</div>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2 dark:bg-slate-950">
+              <div className="text-[10px] text-slate-500">Option 1m candles</div>
+              <div className="font-mono text-lg font-bold">{Number(report.candles?.options || 0).toLocaleString("en-IN")}</div>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2 dark:bg-slate-950">
+              <div className="text-[10px] text-slate-500">Contracts with candles</div>
+              <div className="font-mono text-lg font-bold">{report.contracts?.with_candles ?? "—"}</div>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2 dark:bg-slate-950">
+              <div className="text-[10px] text-slate-500">Download failures</div>
+              <div className="font-mono text-lg font-bold">{report.failures ?? "—"}</div>
+            </div>
+          </div>
+        )}
+        <div className="mt-3 grid gap-2 text-xs md:grid-cols-2">
+          {Object.entries(datasetFiles).filter(([key]) => key !== "summary").map(([key, file]: [string, any]) => (
+            <div key={key} className="flex min-w-0 items-center justify-between gap-2 rounded border border-slate-200 px-2.5 py-2 dark:border-slate-800">
+              <div className="min-w-0">
+                <div className="truncate font-semibold">{file.name}</div>
+                <div className="text-[10px] text-slate-500">
+                  {file.exists ? `${(Number(file.size_bytes) / (1024 * 1024)).toFixed(1)} MB` : "Missing"}
+                </div>
+              </div>
+              <span className={file.git_lfs_pointer ? "text-amber-600" : file.readable ? "text-emerald-600" : "text-rose-600"}>
+                {file.git_lfs_pointer ? "LFS pointer only" : file.readable ? "Readable" : "Unavailable"}
+              </span>
+            </div>
+          ))}
+        </div>
+        {repositoryDataset && !repositoryDataset.can_import && (
+          <div className="mt-3 rounded-lg bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+            {datasetFiles.options?.git_lfs_pointer
+              ? "The 586 MB options CSV is stored in Git LFS, but this checkout currently contains only the small pointer file. In the repository folder, run: git lfs install && git lfs pull, then refresh this panel."
+              : "The repository dataset is missing one or more required files or contains an unreadable file. Check the file statuses above."}
+          </div>
+        )}
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button onClick={handleImportRepositoryDataset} disabled={!repositoryDataset?.can_import || repositoryLoading}
+            className="rounded bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-40">
+            {repositoryLoading ? "Starting import…" : "Import Full Repository Dataset"}
+          </button>
+          <span className="text-[11px] text-slate-500">Uses the report, spot CSV, options CSV, contract manifest and daily ATM mapping; report/manifest files are not treated as candle data.</span>
+        </div>
+      </div>
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <h2 className="mb-2 text-sm font-bold">
           Import One-Minute Historical Data (Source of Truth)
