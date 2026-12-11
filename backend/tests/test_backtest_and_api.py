@@ -8,12 +8,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from app.backtest.engine import _compute_summary_stats, _run_single_leg_backtest, run_backtest
+from app.backtest.engine import _calculate_rsi_series, _compute_summary_stats, _run_single_leg_backtest, run_backtest
 from app.config import IST
 from app.data_pipeline.importer import import_1m_dataset
 from app.db.base import Base
 from app.db.models import HistoricalCandle, Instrument
 from app.db.session import get_db
+from app.indicators.rsi import calculate_wilder_rsi
 from app.main import app
 
 
@@ -291,3 +292,24 @@ def test_drawdown_uses_realized_exit_order_and_groups_simultaneous_exits():
     # Exit order is +200, then -150 at the same close timestamp.
     assert stats["net_pnl"] == 50.0
     assert stats["max_drawdown"] == 150.0
+
+
+
+def test_incomplete_5m_bar_is_excluded_from_rsi_sequence():
+    closes = [200.0 - index * 2.0 for index in range(18)]
+    closes[15] = 500.0  # large partial-bar close must not enter the RSI series
+    rows = []
+    for index, close in enumerate(closes):
+        complete = index != 15
+        row = [None] * 12
+        row[6] = close
+        row[10] = complete
+        rows.append(tuple(row))
+
+    rsi_values, previous_values = _calculate_rsi_series(rows, "5m")
+
+    complete_closes = [close for index, close in enumerate(closes) if index != 15]
+    expected = calculate_wilder_rsi(complete_closes, 14)
+    assert rsi_values[15] is None
+    assert rsi_values[16] == expected[15]
+    assert previous_values[16] == expected[14]
