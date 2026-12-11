@@ -383,6 +383,9 @@ const SectionView: React.FC<{
 export const BacktestPage: React.FC<Props> = ({ theme }) => {
   const [dates, setDates] = useState<string[]>([]);
   const [tradeDate, setTradeDate] = useState<string>("");
+  const [rangeStartDate, setRangeStartDate] = useState<string>("");
+  const [rangeEndDate, setRangeEndDate] = useState<string>("");
+  const [rangeResults, setRangeResults] = useState<any | null>(null);
   const [expiries, setExpiries] = useState<any[]>([]);
   const [expiry, setExpiry] = useState<string>("");
   const [availableCe, setAvailableCe] = useState<number[]>([]);
@@ -403,7 +406,11 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
   useEffect(() => {
     api.getHistoricalDates().then((d) => {
       setDates(d);
-      if (d.length > 0) setTradeDate(d[0]);
+      if (d.length > 0) {
+        setTradeDate(d[0]);
+        setRangeStartDate(d[d.length - 1]);
+        setRangeEndDate(d[0]);
+      }
     });
     api
       .getIndicatorSettings()
@@ -477,6 +484,25 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
         timeframe_mode: timeframeMode,
       });
       setResult(res);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRunRange = async () => {
+    setLoading(true);
+    setError(null);
+    setRangeResults(null);
+    try {
+      const res = await api.runBacktestRange({
+        start_date: rangeStartDate,
+        end_date: rangeEndDate,
+        all_strikes: true,
+        timeframe_mode: timeframeMode,
+      });
+      setRangeResults(res);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -619,6 +645,26 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
           </div>
         </div>
 
+        <div className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">Backtest From</label>
+            <input type="date" value={rangeStartDate} min={dates[dates.length - 1] || undefined} max={rangeEndDate || undefined}
+              onChange={(e) => setRangeStartDate(e.target.value)}
+              className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">Backtest To</label>
+            <input type="date" value={rangeEndDate} min={rangeStartDate || undefined} max={dates[0] || undefined}
+              onChange={(e) => setRangeEndDate(e.target.value)}
+              className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
+          </div>
+          <button onClick={handleRunRange} disabled={loading || !rangeStartDate || !rangeEndDate || rangeStartDate > rangeEndDate}
+            className="rounded bg-violet-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-violet-700 disabled:opacity-40">
+            {loading ? "Running..." : "Run All Trading Days"}
+          </button>
+          <span className="text-[11px] text-slate-500">Automatically resolves each day's historical expiry and tests all available CE/PE strikes.</span>
+        </div>
+
         {!allStrikes && (
           <div className="grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 md:grid-cols-2 dark:border-slate-800">
             <div>
@@ -702,6 +748,39 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
       {error && (
         <div className="rounded border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs text-rose-500">
           {error}
+        </div>
+      )}
+
+      {rangeResults && (
+        <div className="space-y-4 rounded-xl border border-violet-500/30 bg-white p-4 shadow-sm dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold">Multi-Day Backtest Results</h2>
+              <p className="text-xs text-slate-500">{rangeResults.start_date} to {rangeResults.end_date} · {rangeResults.completed_trading_days} of {rangeResults.requested_trading_days} trading days processed</p>
+            </div>
+            <div className="flex flex-wrap gap-3 text-xs font-mono">
+              {Object.entries(rangeResults.summary || {}).map(([tf, stats]: [string, any]) => (
+                <span key={tf} className="rounded bg-slate-100 px-2 py-1 dark:bg-slate-800">{tf}: {stats.trades} trades · ₹{Number(stats.net_pnl).toFixed(2)}</span>
+              ))}
+            </div>
+          </div>
+          {rangeResults.skipped_dates?.length > 0 && (
+            <details className="text-xs">
+              <summary className="cursor-pointer font-semibold text-amber-600">Skipped dates ({rangeResults.skipped_dates.length})</summary>
+              <ul className="mt-2 space-y-1">{rangeResults.skipped_dates.map((item: any) => <li key={item.trade_date}>{item.trade_date}: {item.reason}</li>)}</ul>
+            </details>
+          )}
+          {rangeResults.daily_results.map((day: BacktestResponse) => (
+            <div key={day.trade_date} className="space-y-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <h3 className="text-sm font-bold">{day.trade_date} · Expiry {day.expiry}</h3>
+              {day.ordered_timeframes.map((tf) => {
+                const section = day.sections[tf];
+                return section ? <SectionView key={`${day.trade_date}-${tf}`} section={section}
+                  label={tf === "1m" ? "One-Minute Backtest" : "Five-Minute Backtest"}
+                  theme={theme} syncCharts={syncCharts} toggles={toggles} onChangeToggles={persistToggles} /> : null;
+              })}
+            </div>
+          ))}
         </div>
       )}
 
