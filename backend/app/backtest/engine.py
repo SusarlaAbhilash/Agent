@@ -45,6 +45,23 @@ class CandleRow:
     source_version: str = "unknown"
 
 
+def _calculate_rsi_series(rows: list[Any], timeframe: str) -> tuple[list[float | None], list[float | None]]:
+    """Calculate RSI and previous RSI; incomplete generated 5m bars are not indicator samples."""
+    complete_indices = [
+        index for index, row in enumerate(rows)
+        if timeframe != "5m" or bool(row[10])
+    ]
+    valid_closes = [float(rows[index][6]) for index in complete_indices]
+    valid_rsi = calculate_wilder_rsi(valid_closes, period=14)
+
+    rsi_by_index: list[float | None] = [None] * len(rows)
+    prev_rsi_by_index: list[float | None] = [None] * len(rows)
+    for position, row_index in enumerate(complete_indices):
+        rsi_by_index[row_index] = valid_rsi[position]
+        prev_rsi_by_index[row_index] = valid_rsi[position - 1] if position > 0 else None
+    return rsi_by_index, prev_rsi_by_index
+
+
 def _load_candle_series_with_warmup(
     db: Session,
     instrument_key: str,
@@ -89,8 +106,7 @@ def _load_candle_series_with_warmup(
     if not rows:
         return [], "unknown", empty_overlays
 
-    closes = [float(r[6]) for r in rows]
-    rsi_series = calculate_wilder_rsi(closes, period=14)
+    rsi_series, prev_rsi_series = _calculate_rsi_series(rows, timeframe)
     src_ver = str(rows[-1][9])
 
     if include_overlays:
@@ -139,7 +155,7 @@ def _load_candle_series_with_warmup(
         is_complete = bool(r[10]) if timeframe == "5m" else True
         incomplete_reason = r[11] if timeframe == "5m" else None
         curr_rsi = rsi_series[idx]
-        prev_rsi = rsi_series[idx - 1] if idx > 0 else None
+        prev_rsi = prev_rsi_series[idx]
         o, h, l, c = float(r[3]), float(r[4]), float(r[5]), float(r[6])
         color = "green" if c > o else ("red" if c < o else "doji")
         cp_b = cp_bars[idx]
