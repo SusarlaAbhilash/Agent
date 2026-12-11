@@ -523,6 +523,7 @@ def api_run_backtest_range(req: BacktestRangeRequest, db: Session = Depends(get_
             timeframe_mode=req.timeframe_mode, lots=req.lots,
             charges_per_order=req.charges_per_order,
             allow_incomplete_5m=req.allow_incomplete_5m, persist=True,
+            include_overlays=False,
         )
         # Keep range responses bounded: charts are loaded on demand through the
         # single-day endpoint when the user opens a particular session.
