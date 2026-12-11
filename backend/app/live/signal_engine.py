@@ -118,7 +118,13 @@ class LiveSignalEngine:
         """Warm 1m and derived 5m Wilder RSI from chronological historical candles."""
         if not candles:
             return
-        ordered = sorted(candles, key=lambda candle: candle["timestamp"])
+        ordered = sorted(
+            candles,
+            key=lambda candle: int(
+                candle.get("epoch_sec")
+                or datetime.fromisoformat(candle["timestamp"]).timestamp()
+            ),
+        )
         first = ordered[0]
         series = self.get_or_create_series(first["instrument_key"], first["trading_symbol"])
         for candle in ordered:
