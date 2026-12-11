@@ -362,7 +362,7 @@ def _run_single_leg_backtest(
                 "exit_timestamp": candle["timestamp"],
                 "exit_epoch": epoch,
                 "exit_price": exit_price,
-                "exit_rsi": candle.get("rsi"),
+                "exit_rsi": pending_exit["signal_rsi"],
                 "exit_signal_timestamp": pending_exit["signal_timestamp"],
                 "exit_signal_price": pending_exit["signal_price"],
                 "points": round(points, 4),
@@ -434,6 +434,7 @@ def _run_single_leg_backtest(
             pending_exit = {
                 "signal_timestamp": candle["timestamp"],
                 "signal_price": float(candle["close"]),
+                "signal_rsi": float(candle["rsi"]),
                 "reason": exit_eval.reason,
             }
 
