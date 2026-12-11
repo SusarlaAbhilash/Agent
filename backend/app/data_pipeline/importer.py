@@ -320,13 +320,14 @@ def import_1m_dataset(
     timestamp_convention: str = "candle_start",
     source_version: str | None = None,
     auto_aggregate_5m: bool = True,
+    job_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Import 1-minute NIFTY spot and CE/PE option datasets, preserving original 1m records,
     strictly excluding futures/non-NIFTY instruments, and automatically generating & validating 5m candles.
     """
     src_ver = source_version or f"v1m_{datetime.now(IST).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-    job_id = f"imp_{uuid.uuid4().hex[:12]}"
+    job_id = job_id or f"imp_{uuid.uuid4().hex[:12]}"
     job = DataImportJob(
         job_id=job_id,
         status="RUNNING",
