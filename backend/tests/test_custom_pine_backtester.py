@@ -310,3 +310,89 @@ if close < 5
     assert trade["entry_signal_candle"] == candles[1]["timestamp"]
     assert trade["entry_fill_time"] == candles[2]["timestamp"]
     assert trade["exit_fill_time"] == candles[4]["timestamp"]
+
+
+def test_strategy_exit_profit_and_loss_are_tick_distances():
+    source = """//@version=5
+strategy("Tick Bracket")
+if bar_index == 0
+    strategy.entry("L", strategy.long)
+if strategy.position_size > 0
+    strategy.exit("X", "L", profit=10, loss=20)
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    times = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(3)]
+    bars = [
+        (100.0, 100.2, 99.8, 100.0),   # queue market entry
+        (100.0, 100.2, 99.9, 100.1),   # fill at open, attach bracket at close
+        (100.1, 100.7, 100.0, 100.5),  # 10 ticks = 0.50 points target
+    ]
+    candles = [
+        {
+            "timestamp": ts.isoformat(),
+            "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": o, "high": h, "low": low, "close": close,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts, (o, h, low, close) in zip(times, bars)
+    ]
+
+    result = execute_pine_on_candles(
+        compiled=compiled,
+        candles=candles,
+        instrument_meta={"lot_size": 65, "tick_size": 0.05},
+        execution_settings={"tick_size": 0.05},
+    )
+
+    assert len(result["trades"]) == 1
+    assert result["trades"][0]["entry_price"] == 100.0
+    assert result["trades"][0]["exit_price"] == 100.5
+    assert result["trades"][0]["points"] == 0.5
+    assert result["execution_assumptions"]["tick_size"] == 0.05
+
+
+def test_strategy_exit_trailing_stop_activates_then_ratchets():
+    source = """//@version=5
+strategy("Trailing Stop")
+if bar_index == 0
+    strategy.entry("L", strategy.long)
+if strategy.position_size > 0
+    strategy.exit("X", "L", trail_points=10, trail_offset=4)
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    times = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(5)]
+    bars = [
+        (100.0, 100.1, 99.9, 100.0),   # queue market entry
+        (100.0, 100.1, 99.9, 100.0),   # fill; configure 0.50 activation / 0.20 trail
+        (100.1, 100.8, 100.4, 100.7),  # low first, activation at high; trail starts next bar
+        (100.7, 100.9, 100.6, 100.8),  # ratchet to 100.7; current low is above prior 100.6
+        (100.8, 100.9, 100.65, 100.7), # existing 100.7 trail is touched
+    ]
+    candles = [
+        {
+            "timestamp": ts.isoformat(),
+            "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": o, "high": h, "low": low, "close": close,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts, (o, h, low, close) in zip(times, bars)
+    ]
+
+    result = execute_pine_on_candles(
+        compiled=compiled,
+        candles=candles,
+        instrument_meta={"lot_size": 65, "tick_size": 0.05},
+        execution_settings={"tick_size": 0.05},
+    )
+
+    assert len(result["trades"]) == 1
+    trade = result["trades"][0]
+    assert trade["exit_price"] == 100.7
+    assert "Trailing Stop" in trade["exit_reason"]
+    assert result["execution_assumptions"]["trailing_stop_model"] == "OHLC-path approximation; no tick-level data"
