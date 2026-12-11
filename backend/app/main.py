@@ -440,6 +440,7 @@ def api_import_jobs(db: Session = Depends(get_db)) -> dict[str, Any]:
                 "job_id": j.job_id,
                 "status": j.status,
                 "source_version": j.source_version,
+                "source_files": j.source_files_json,
                 "records_total": j.records_total,
                 "records_inserted": j.records_inserted,
                 "records_duplicates": j.records_duplicates,
