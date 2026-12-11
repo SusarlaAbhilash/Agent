@@ -76,6 +76,8 @@ export const api = {
 
   runBacktest: (body: any) =>
     request<any>("/api/backtest/run", { method: "POST", body: JSON.stringify(body) }),
+  runBacktestRange: (body: any) =>
+    request<any>("/api/backtest/run-range", { method: "POST", body: JSON.stringify(body) }),
   exportBacktestCsv: async (body: any) => {
     const resp = await fetch("/api/backtest/export-csv", {
       method: "POST",
