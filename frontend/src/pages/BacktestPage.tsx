@@ -794,7 +794,7 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
             </div>
             <div className="flex flex-wrap gap-3 text-xs font-mono">
               {Object.entries(rangeResults.summary || {}).map(([tf, stats]: [string, any]) => (
-                <span key={tf} className="rounded bg-slate-100 px-2 py-1 dark:bg-slate-800">{tf}: {stats.trades} trades · ₹{Number(stats.net_pnl).toFixed(2)}</span>
+                <span key={tf} className="rounded bg-slate-100 px-2 py-1 dark:bg-slate-800">{tf}: {stats.trades} closed · {stats.unresolved_trades || 0} unresolved · ₹{Number(stats.net_pnl).toFixed(2)}</span>
               ))}
             </div>
           </div>
