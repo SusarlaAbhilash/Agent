@@ -292,6 +292,7 @@ class LivePlatformRuntime:
     async def start_replay_stream(self, trade_date: str, speed_ms: int = 150) -> None:
         """Stream real imported 1m candles for `trade_date` into the live signal engine for paper testing."""
         await self.stop_stream()
+        self.signal_engine.reset_series()
         self.stream_running = True
         self.stream_mode = "replay"
 
@@ -304,6 +305,44 @@ class LivePlatformRuntime:
                         self.stream_running = False
                         self.stream_mode = "idle"
                         return
+
+                    def _to_dict(row: HistoricalCandle | None) -> dict[str, Any] | None:
+                        if row is None:
+                            return None
+                        return {
+                            "instrument_key": row.instrument_key,
+                            "trading_symbol": row.trading_symbol,
+                            "timestamp": row.timestamp,
+                            "open": row.open,
+                            "high": row.high,
+                            "low": row.low,
+                            "close": row.close,
+                            "volume": row.volume,
+                            "oi": row.oi,
+                        }
+
+                    history_keys = [
+                        UNDERLYING_KEY,
+                        self.selected_ce.instrument_key,
+                        self.selected_pe.instrument_key,
+                    ]
+                    history_rows = db.scalars(
+                        select(HistoricalCandle)
+                        .where(HistoricalCandle.instrument_key.in_(history_keys))
+                        .where(HistoricalCandle.trading_date < trade_date)
+                        .order_by(HistoricalCandle.instrument_key.asc(), HistoricalCandle.epoch_sec.asc())
+                    ).all()
+                    history_by_key: dict[str, list[dict[str, Any]]] = {}
+                    for history_row in history_rows:
+                        candle = _to_dict(history_row)
+                        if candle is not None:
+                            history_by_key.setdefault(history_row.instrument_key, []).append(candle)
+                    for key, symbol in (
+                        (UNDERLYING_KEY, "NIFTY 50"),
+                        (self.selected_ce.instrument_key, self.selected_ce.trading_symbol),
+                        (self.selected_pe.instrument_key, self.selected_pe.trading_symbol),
+                    ):
+                        self.signal_engine.seed_instrument_history(history_by_key.get(key, []))
 
                     spot_rows = db.scalars(
                         select(HistoricalCandle)
@@ -335,21 +374,6 @@ class LivePlatformRuntime:
                         tf = cfg.timeframe if cfg else "1m"
                         c_row = ce_rows.get(sr.epoch_sec)
                         p_row = pe_rows.get(sr.epoch_sec)
-
-                        def _to_dict(row: HistoricalCandle | None) -> dict[str, Any] | None:
-                            if row is None:
-                                return None
-                            return {
-                                "instrument_key": row.instrument_key,
-                                "trading_symbol": row.trading_symbol,
-                                "timestamp": row.timestamp,
-                                "open": row.open,
-                                "high": row.high,
-                                "low": row.low,
-                                "close": row.close,
-                                "volume": row.volume,
-                                "oi": row.oi,
-                            }
 
                         ce_meta = {
                             "instrument_key": self.selected_ce.instrument_key,
