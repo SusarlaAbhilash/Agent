@@ -688,6 +688,14 @@ def execute_pine_on_candles(
             args = _get_args_dict(node, pos_names, bar_idx, cur_bar)
             if not trading_enabled or args.get("when") is False or open_position is None:
                 return None
+            if fn == "strategy.close":
+                requested_id = args.get("id")
+                if requested_id not in (None, "", open_position["id"]):
+                    return None
+                if not _is_na(args.get("qty")) and float(args["qty"]) < open_position["quantity"]:
+                    raise PineRuntimeError("Partial strategy.close qty is not supported by this single-position engine.")
+                if not _is_na(args.get("qty_percent")) and float(args["qty_percent"]) < 100.0:
+                    raise PineRuntimeError("Partial strategy.close qty_percent is not supported by this single-position engine.")
             reason = str(args.get("comment") or f"{fn}('{args.get('id', 'all')}')")
             if process_on_close:
                 _fill_exit(reason, cur_bar["timestamp"], cur_bar["timestamp"], cur_bar, bar_idx, float(cur_bar["close"]))
