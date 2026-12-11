@@ -773,20 +773,69 @@ def api_run_backtest_range(req: BacktestRangeRequest, db: Session = Depends(get_
         })
 
     timeframes = ["1m", "5m"] if req.timeframe_mode == "both" else [req.timeframe_mode]
+    range_summary: dict[str, Any] = {}
+    for tf in timeframes:
+        trades = [
+            trade
+            for day in daily_results
+            if tf in day.get("sections", {})
+            for trade in day["sections"][tf].get("trades", [])
+        ]
+        closed_trades = [
+            trade for trade in trades
+            if not trade.get("unresolved") and trade.get("net_pnl") is not None
+        ]
+        unresolved_trades = [trade for trade in trades if trade.get("unresolved")]
+        net_values = [float(trade["net_pnl"]) for trade in closed_trades]
+        gross_values = [float(trade.get("gross_pnl") or 0.0) for trade in closed_trades]
+        wins = [value for value in net_values if value > 0]
+        losses = [value for value in net_values if value < 0]
+        gross_profit = sum(value for value in gross_values if value > 0)
+        gross_loss = sum(value for value in gross_values if value < 0)
+
+        # Realized equity is booked at exit time; same-candle exits are grouped
+        # to avoid arbitrary row ordering changing peak-to-trough drawdown.
+        pnl_by_exit: dict[tuple[int, Any], float] = {}
+        for trade in closed_trades:
+            exit_epoch = trade.get("exit_epoch")
+            event_key = (
+                (0, float(exit_epoch))
+                if exit_epoch is not None
+                else (1, str(trade.get("exit_timestamp") or ""))
+            )
+            pnl_by_exit[event_key] = pnl_by_exit.get(event_key, 0.0) + float(trade["net_pnl"])
+
+        equity = 0.0
+        peak = 0.0
+        max_drawdown = 0.0
+        for event_key in sorted(pnl_by_exit):
+            equity += pnl_by_exit[event_key]
+            peak = max(peak, equity)
+            max_drawdown = max(max_drawdown, peak - equity)
+
+        range_summary[tf] = {
+            "trading_days": sum(1 for result in daily_results if tf in result["sections"]),
+            "trades": len(closed_trades),
+            "unresolved_trades": len(unresolved_trades),
+            "winning_trades": len(wins),
+            "losing_trades": len(losses),
+            "win_rate": round((len(wins) / len(closed_trades) * 100.0), 2) if closed_trades else 0.0,
+            "gross_profit": round(gross_profit, 2),
+            "gross_loss": round(gross_loss, 2),
+            "profit_factor": round(gross_profit / abs(gross_loss), 3) if gross_loss else None,
+            "net_pnl": round(sum(net_values), 2),
+            "average_win": round(sum(wins) / len(wins), 2) if wins else 0.0,
+            "average_loss": round(sum(losses) / len(losses), 2) if losses else 0.0,
+            "max_drawdown": round(max_drawdown, 2),
+        }
+
     return {
         "start_date": req.start_date, "end_date": req.end_date,
         "requested_trading_days": len(dates),
         "completed_trading_days": len(daily_results),
         "skipped_dates": skipped_dates,
         "daily_results": daily_results,
-        "summary": {
-            tf: {
-                "trading_days": sum(1 for result in daily_results if tf in result["sections"]),
-                "trades": sum(result["sections"][tf]["summary"].get("total_trades", 0) for result in daily_results if tf in result["sections"]),
-                "unresolved_trades": sum(result["sections"][tf]["summary"].get("unresolved_trades", 0) for result in daily_results if tf in result["sections"]),
-                "net_pnl": round(sum(result["sections"][tf]["summary"].get("net_pnl", 0.0) for result in daily_results if tf in result["sections"]), 2),
-            } for tf in timeframes
-        },
+        "summary": range_summary,
     }
 
 @app.post("/api/backtest/export-csv")
