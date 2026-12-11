@@ -89,7 +89,17 @@ def _extract_json_rows(raw: Any) -> list[dict[str, Any]]:
         # Upstox API v2/v3 response shape: {"status": "success", "data": {"candles": [[ts, o, h, l, c, v, oi], ...]}}
         if "data" in raw and isinstance(raw["data"], dict) and "candles" in raw["data"]:
             candles = raw["data"]["candles"]
-            meta = raw.get("meta", {})
+            meta = raw.get("meta") or {}
+            instrument_key = meta.get("instrument_key") or raw.get("instrument_key")
+            if not instrument_key:
+                raise ValueError(
+                    "Upstox candle JSON is missing instrument_key metadata. "
+                    "Add instrument_key and trading_symbol (plus strike_price, option_type, expiry for options) "
+                    "to the JSON root or its meta object before importing."
+                )
+            trading_symbol = meta.get("trading_symbol") or raw.get("trading_symbol")
+            if not trading_symbol:
+                raise ValueError("Upstox candle JSON is missing trading_symbol metadata.")
             rows = []
             for c in candles:
                 if isinstance(c, (list, tuple)) and len(c) >= 5:
@@ -102,12 +112,12 @@ def _extract_json_rows(raw: Any) -> list[dict[str, Any]]:
                             "close": c[4],
                             "volume": c[5] if len(c) > 5 else 0,
                             "oi": c[6] if len(c) > 6 else None,
-                            "instrument_key": meta.get("instrument_key", raw.get("instrument_key", UNDERLYING_KEY)),
-                            "trading_symbol": meta.get("trading_symbol", raw.get("trading_symbol", UNDERLYING_SYMBOL)),
-                            "strike_price": meta.get("strike_price"),
-                            "option_type": meta.get("option_type"),
-                            "expiry": meta.get("expiry"),
-                            "lot_size": meta.get("lot_size", 75),
+                            "instrument_key": instrument_key,
+                            "trading_symbol": trading_symbol,
+                            "strike_price": meta.get("strike_price", raw.get("strike_price")),
+                            "option_type": meta.get("option_type", raw.get("option_type")),
+                            "expiry": meta.get("expiry", raw.get("expiry")),
+                            "lot_size": meta.get("lot_size", raw.get("lot_size", 75)),
                         }
                     )
             return rows
@@ -384,10 +394,23 @@ def import_1m_dataset(
                 seen_in_chunk: set[tuple[str, str]] = set()
 
                 for rec in chunk.to_dict(orient="records"):
-                    ikey = str(rec.get("instrument_key") or UNDERLYING_KEY).strip()
+                    raw_key = rec.get("instrument_key")
+                    raw_symbol = rec.get("trading_symbol")
+                    symbol_text = str(raw_symbol).strip() if pd.notna(raw_symbol) and str(raw_symbol).strip() else ""
+                    if pd.isna(raw_key) or not str(raw_key).strip():
+                        # Only infer the well-known NIFTY spot key from an explicit spot symbol.
+                        # Never misclassify an option row with missing contract identity as spot.
+                        if symbol_text.upper() in {"NIFTY 50", "NIFTY 50 INDEX"}:
+                            ikey = UNDERLYING_KEY
+                        else:
+                            invalid_rows += 1
+                            continue
+                    else:
+                        ikey = str(raw_key).strip()
+
                     opt_type = rec.get("option_type")
                     opt_type_clean = str(opt_type).strip().upper() if pd.notna(opt_type) and str(opt_type).strip() else None
-                    sym = str(rec.get("trading_symbol") or (UNDERLYING_SYMBOL if ikey == UNDERLYING_KEY else ikey)).strip()
+                    sym = symbol_text or (UNDERLYING_SYMBOL if ikey == UNDERLYING_KEY else ikey)
 
                     if _is_excluded_instrument(ikey, sym, opt_type_clean):
                         rejected_rows += 1
