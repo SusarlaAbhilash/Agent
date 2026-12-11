@@ -398,7 +398,7 @@ def api_import_repository_historical_dataset(background_tasks: BackgroundTasks) 
         "source_files": [path.name for path in candle_paths],
         "manifest_file": manifest_path.name,
         "mapping_file": mapping_path.name,
-        "requested_period": dataset.get("report_summary", {}).get("requested_period"),
+        "requested_period": (dataset.get("report_summary") or {}).get("requested_period"),
         "message": "Full repository dataset import and 5-minute aggregation started in the background.",
     }
 
