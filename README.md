@@ -1,6 +1,6 @@
 # NIFTY RSI Options Trading Platform
 
-A full-stack algorithmic trading, historical 1m-to-5m aggregation, backtesting, manual verification, and trade-management platform exclusively for **NIFTY 50 Options Buying (CE & PE)**.
+A full-stack algorithmic trading, historical 1m-to-5m aggregation, backtesting, manual verification, and trade-management platform exclusively for **NIFTY 50 Call Options Buying (CE only; PE is a filter only)**.
 
 ## Core Architecture
 
@@ -18,7 +18,7 @@ A full-stack algorithmic trading, historical 1m-to-5m aggregation, backtesting, 
   1. `prev_rsi <= 30`
   2. `curr_rsi > 30`
   3. Current confirmed candle is green (`Close > Open`)
-  4. Opposite option RSI on the exact same confirmed candle timestamp is `<= 60` (missing/stale/unavailable or `> 60` blocks entry).
+  4. PE RSI on the exact same confirmed candle timestamp is `<= 60` (missing/stale/unavailable or `> 60` blocks CE entry). PE never generates trades.
 - **Exit Condition**:
   - Own option RSI meets `prev_rsi < 60` and `curr_rsi >= 60` on the confirmed candle. Opposite option RSI never blocks an exit.
 - **Execution Model**:
