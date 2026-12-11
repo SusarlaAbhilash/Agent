@@ -84,11 +84,11 @@ The **NIFTY RSI Options Trading Platform** is a deterministic, full-stack algori
 
 ### 4.4 Built-In RSI Strategy & Execution Model (`rsi_strategy.py`, `backtest/engine.py`)
 - **Entry Condition** (evaluated on confirmed candles; `is_complete=True`):
-  1. CE RSI crosses from `prev_rsi <= 30.0` to `curr_rsi > 30.0`.
-  2. NIFTY spot RSI at the same confirmed timestamp also crosses from `prev_rsi <= 30.0` to `curr_rsi > 30.0`.
-  3. The CE candle is green (`Close > Open`).
-  4. PE RSI at the **exact same timestamp** has `RSI <= 60.0`. If PE RSI is `> 60.0` or `None` (missing/stale), the CE entry is **blocked** and the exact reason is recorded.
-  5. PE is never traded. Only CE positions are created; PE candles remain visible for manual confirmation.
+  1. The selected option leg (CE or PE) RSI crosses from `prev_rsi <= 30.0` to `curr_rsi > 30.0`.
+  2. NIFTY spot RSI at the exact same confirmed timestamp also crosses from `prev_rsi <= 30.0` to `curr_rsi > 30.0`.
+  3. The selected option candle is green (`Close > Open`).
+  4. The opposite option RSI at the **exact same timestamp** has `RSI <= 60.0`. If it is `> 60.0` or `None` (missing/stale), entry is **blocked** and the exact reason is recorded.
+  5. Both CE and PE can independently generate long-option trades.
 - **Exit Condition** (own option leg only; opposite option RSI never blocks an exit):
   - `prev_rsi < 60.0` and `curr_rsi >= 60.0` -> exit at the next available candle open.
 - **Price Model**:
