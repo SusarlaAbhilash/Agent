@@ -77,6 +77,7 @@ def execute_pine_on_candles(
     user_inputs: dict[str, Any] | None = None,
     instrument_meta: dict[str, Any] | None = None,
     execution_settings: dict[str, Any] | None = None,
+    trade_start_epoch: int | None = None,
 ) -> dict[str, Any]:
     """
     Execute a compiled Pine Script chronologically over a single instrument's candles.
@@ -151,6 +152,7 @@ def execute_pine_on_candles(
     # Strategy position & pending order state
     open_position: dict[str, Any] | None = None
     pending_orders: list[dict[str, Any]] = []
+    trading_enabled = trade_start_epoch is None
     trades: list[dict[str, Any]] = []
     equity = float(compiled.strategy_meta.get("initial_capital", 100000.0))
     closed_trades_count = 0
@@ -628,7 +630,7 @@ def execute_pine_on_candles(
         # --- Strategy Order Instructions ---
         if fn == "strategy.entry":
             args = _get_args_dict(node, ["id", "direction", "qty", "limit", "stop", "oca_name", "oca_type", "comment", "when"], bar_idx, cur_bar)
-            if args.get("when") is False:
+            if not trading_enabled or args.get("when") is False:
                 return None
             direction = args.get("direction", "strategy.long")
             if direction == "strategy.short":
@@ -669,7 +671,7 @@ def execute_pine_on_candles(
         if fn in {"strategy.close", "strategy.close_all"}:
             pos_names = ["id", "comment", "qty", "qty_percent", "when"] if fn == "strategy.close" else ["comment", "when"]
             args = _get_args_dict(node, pos_names, bar_idx, cur_bar)
-            if args.get("when") is False or open_position is None:
+            if not trading_enabled or args.get("when") is False or open_position is None:
                 return None
             reason = str(args.get("comment") or f"{fn}('{args.get('id', 'all')}')")
             if process_on_close:
@@ -688,7 +690,7 @@ def execute_pine_on_candles(
 
         if fn == "strategy.exit":
             args = _get_args_dict(node, ["id", "from_entry", "qty", "qty_percent", "profit", "limit", "loss", "stop", "trail_points", "trail_price", "trail_offset", "oca_name", "comment", "when"], bar_idx, cur_bar)
-            if args.get("when") is False or open_position is None:
+            if not trading_enabled or args.get("when") is False or open_position is None:
                 return None
             if not _is_na(args.get("limit")):
                 open_position["limit_price"] = float(args["limit"])
@@ -722,6 +724,7 @@ def execute_pine_on_candles(
 
     # --- Main Chronological Bar Loop ---
     for i, bar in enumerate(candles):
+        trading_enabled = trade_start_epoch is None or int(bar["epoch_sec"]) >= trade_start_epoch
         if (i & 255) == 0 and (time.monotonic() - t_start) > MAX_EXEC_SECONDS:
             raise PineRuntimeError(f"Execution exceeded {MAX_EXEC_SECONDS}s sandbox CPU budget")
 
@@ -789,7 +792,7 @@ def execute_pine_on_candles(
         # Handle indicator() mapped entry/exit signals
         entry_triggered = False
         exit_triggered = False
-        if compiled.script_type == "indicator" and entry_signal_name and exit_signal_name:
+        if trading_enabled and compiled.script_type == "indicator" and entry_signal_name and exit_signal_name:
             entry_sig = bool(signal_flags_by_bar[-1].get(entry_signal_name, False))
             exit_sig = bool(signal_flags_by_bar[-1].get(exit_signal_name, False))
             if open_position is None and entry_sig:
