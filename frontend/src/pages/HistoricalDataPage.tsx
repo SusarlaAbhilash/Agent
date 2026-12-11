@@ -16,6 +16,10 @@ export const HistoricalDataPage: React.FC = () => {
   );
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [uploadStartDate, setUploadStartDate] = useState("");
+  const [uploadEndDate, setUploadEndDate] = useState("");
+  const [uploadTimestampConvention, setUploadTimestampConvention] = useState<"candle_start" | "candle_end">("candle_start");
+  const [uploading, setUploading] = useState(false);
   const [inspectResult, setInspectResult] = useState<any>(null);
   const [jobs, setJobs] = useState<any>({ import_jobs: [], aggregation_jobs: [] });
   const [reports, setReports] = useState<any[]>([]);
@@ -87,14 +91,30 @@ export const HistoricalDataPage: React.FC = () => {
   };
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files || e.target.files.length === 0) return;
+    const selectedFiles = e.target.files;
+    if (!selectedFiles || selectedFiles.length === 0) return;
     setError(null);
+    setMsg(null);
+    setUploading(true);
     try {
-      const res = await api.uploadHistoricalFiles(e.target.files);
-      setMsg(`Uploaded ${res.files.length} file(s); background import & 5m generation started.`);
+      const res = await api.uploadHistoricalFiles(
+        selectedFiles,
+        uploadStartDate,
+        uploadEndDate,
+        uploadTimestampConvention
+      );
+      setMsg(
+        `Upload accepted. Job ${res.job_id} is importing ${res.candle_files.length} candle file(s)` +
+        `${res.start_date || res.end_date ? ` for ${res.start_date || "earliest"} to ${res.end_date || "latest"}` : " for the full file date range"}.` +
+        " Original upload files are retained; existing candles are skipped as duplicates. Five-minute data and validation will be rebuilt for affected dates."
+      );
       refresh();
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setUploading(false);
+      e.target.value = "";
+      refresh();
     }
   };
 
@@ -252,19 +272,44 @@ export const HistoricalDataPage: React.FC = () => {
             onClick={handleImport}
             className="rounded bg-sky-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-sky-700"
           >
-            Import 1m &amp; Auto-Generate 5m
+            Import Local 1m Files &amp; Generate 5m
           </button>
+        </div>
 
-          <label className="cursor-pointer rounded border border-slate-300 px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">
-            Upload CSV / Excel / JSON
-            <input
-              type="file"
-              multiple
-              accept=".csv,.xlsx,.xls,.json"
-              onChange={handleUpload}
-              className="hidden"
-            />
-          </label>
+        <div className="mt-4 rounded-lg border border-sky-200 bg-sky-50/60 p-3 dark:border-sky-900 dark:bg-slate-950">
+          <div className="text-xs font-bold">Append More Historical Data · CSV / Excel / JSON</div>
+          <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">
+            Upload additional Upstox 1-minute candles for a few days, months, or multiple years.
+            The original files are retained under DATA_DIR/uploads. New candles are appended to the existing database;
+            duplicate instrument + timestamp records are skipped, never overwritten. Affected 5-minute candles are regenerated automatically.
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold">Optional Start Date</label>
+              <input type="date" value={uploadStartDate} onChange={(e) => setUploadStartDate(e.target.value)}
+                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold">Optional End Date</label>
+              <input type="date" value={uploadEndDate} onChange={(e) => setUploadEndDate(e.target.value)}
+                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold">CSV Timestamp Represents</label>
+              <select value={uploadTimestampConvention} onChange={(e) => setUploadTimestampConvention(e.target.value as "candle_start" | "candle_end")}
+                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900">
+                <option value="candle_start">Candle start time</option>
+                <option value="candle_end">Candle end time</option>
+              </select>
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <label className={`cursor-pointer rounded bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700 ${uploading ? "pointer-events-none opacity-50" : ""}`}>
+              {uploading ? "Uploading…" : "Choose files & Append to History"}
+              <input type="file" multiple accept=".csv,.xlsx,.xls,.json" onChange={handleUpload} disabled={uploading} className="hidden" />
+            </label>
+            <span className="text-[10px] text-slate-500">Leave dates blank to import every valid date in the uploaded files. Use the date range to import only a selected period.</span>
+          </div>
         </div>
 
         {msg && <div className="mt-3 text-xs font-medium text-emerald-500">{msg}</div>}
