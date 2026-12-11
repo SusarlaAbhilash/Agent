@@ -50,6 +50,7 @@ def _load_candle_series_with_warmup(
     trade_date: str,
     timeframe: str,
     ind_cfg: IndicatorSetting | None = None,
+    include_overlays: bool = True,
 ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
     """
     Load candles up to and including `trade_date` (strictly NO future candles after `trade_date`),
@@ -91,36 +92,38 @@ def _load_candle_series_with_warmup(
     rsi_series = calculate_wilder_rsi(closes, period=14)
     src_ver = str(rows[-1][9])
 
-    full_candles = [
-        {
-            "timestamp": r[0],
-            "epoch_sec": int(r[1]),
-            "trading_date": r[2],
-            "open": float(r[3]),
-            "high": float(r[4]),
-            "low": float(r[5]),
-            "close": float(r[6]),
-            "volume": float(r[7]),
-        }
-        for r in rows
-    ]
-
-    cp = compute_chartprime_high_volume_boxes(
-        full_candles,
-        lookback_period=ind_cfg.chartprime_lookback if ind_cfg else 20,
-        vol_len=ind_cfg.chartprime_vol_len if ind_cfg else 2,
-        box_width_mult=ind_cfg.chartprime_box_width if ind_cfg else 1.0,
-    )
-    lux = compute_luxalgo_sr_with_breaks(
-        full_candles,
-        left_bars=ind_cfg.luxalgo_left_bars if ind_cfg else 15,
-        right_bars=ind_cfg.luxalgo_right_bars if ind_cfg else 15,
-        volume_thresh=ind_cfg.luxalgo_volume_thresh if ind_cfg else 20.0,
-        show_breaks=ind_cfg.luxalgo_show_breaks if ind_cfg else True,
-    )
-
-    cp_bars = cp["bars"]
-    lux_bars = lux["bars"]
+    if include_overlays:
+        full_candles = [
+            {
+                "timestamp": r[0],
+                "epoch_sec": int(r[1]),
+                "trading_date": r[2],
+                "open": float(r[3]),
+                "high": float(r[4]),
+                "low": float(r[5]),
+                "close": float(r[6]),
+                "volume": float(r[7]),
+            }
+            for r in rows
+        ]
+        cp = compute_chartprime_high_volume_boxes(
+            full_candles,
+            lookback_period=ind_cfg.chartprime_lookback if ind_cfg else 20,
+            vol_len=ind_cfg.chartprime_vol_len if ind_cfg else 2,
+            box_width_mult=ind_cfg.chartprime_box_width if ind_cfg else 1.0,
+        )
+        lux = compute_luxalgo_sr_with_breaks(
+            full_candles,
+            left_bars=ind_cfg.luxalgo_left_bars if ind_cfg else 15,
+            right_bars=ind_cfg.luxalgo_right_bars if ind_cfg else 15,
+            volume_thresh=ind_cfg.luxalgo_volume_thresh if ind_cfg else 20.0,
+            show_breaks=ind_cfg.luxalgo_show_breaks if ind_cfg else True,
+        )
+        cp_bars, lux_bars = cp["bars"], lux["bars"]
+    else:
+        cp = {"bars": [{} for _ in rows], "boxes": [], "markers": [], "events": [], "attribution": None}
+        lux = {"bars": [{} for _ in rows], "resistance_segments": [], "support_segments": [], "markers": [], "events": [], "attribution": None}
+        cp_bars, lux_bars = cp["bars"], lux["bars"]
 
     day_candles: list[dict[str, Any]] = []
     for idx, r in enumerate(rows):
@@ -531,6 +534,7 @@ def run_backtest(
     charges_per_order: float = 20.0,
     allow_incomplete_5m: bool = False,
     persist: bool = True,
+    include_overlays: bool = True,
 ) -> dict[str, Any]:
     """
     Run deterministic backtest for 1m, 5m, or both (with 1m first and 5m second).
@@ -550,7 +554,7 @@ def run_backtest(
 
     for tf in timeframes:
         nifty_candles, nifty_ver, nifty_overlays = _load_candle_series_with_warmup(
-            db, UNDERLYING_KEY, trade_date, tf, ind_cfg=ind_cfg
+            db, UNDERLYING_KEY, trade_date, tf, ind_cfg=ind_cfg, include_overlays=include_overlays
         )
         if nifty_ver != "unknown":
             source_data_version = nifty_ver
@@ -563,7 +567,7 @@ def run_backtest(
             inst = resolve_historical_contract(db, trade_date, expiry, strike, "CE")
             if inst:
                 c_series, ver, ov = _load_candle_series_with_warmup(
-                    db, inst.instrument_key, trade_date, tf, ind_cfg=ind_cfg
+                    db, inst.instrument_key, trade_date, tf, ind_cfg=ind_cfg, include_overlays=include_overlays
                 )
                 if ver != "unknown":
                     source_data_version = ver
@@ -604,7 +608,7 @@ def run_backtest(
                     if opp_tuple is None:
                         opp_inst = resolve_historical_contract(db, trade_date, expiry, strike, "PE")
                         opp_candles = (
-                            _load_candle_series_with_warmup(db, opp_inst.instrument_key, trade_date, cur_tf, ind_cfg=ind_cfg)[0]
+                            _load_candle_series_with_warmup(db, opp_inst.instrument_key, trade_date, cur_tf, ind_cfg=ind_cfg, include_overlays=include_overlays)[0]
                             if opp_inst
                             else []
                         )
