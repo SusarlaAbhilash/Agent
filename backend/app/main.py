@@ -320,8 +320,15 @@ def api_backtest_readiness(
 
 @app.get("/api/historical/dates")
 def api_historical_dates(db: Session = Depends(get_db)) -> list[str]:
+    # The calendar is anchored to actual NIFTY 50 spot sessions, not arbitrary
+    # option rows or unrelated derivative contracts in a legacy database.
     return list(
-        db.scalars(select(HistoricalCandle.trading_date).distinct().order_by(HistoricalCandle.trading_date.desc())).all()
+        db.scalars(
+            select(HistoricalCandle.trading_date)
+            .where(HistoricalCandle.instrument_key == UNDERLYING_KEY)
+            .distinct()
+            .order_by(HistoricalCandle.trading_date.desc())
+        ).all()
     )
 
 
@@ -377,6 +384,8 @@ def api_historical_expiries(trade_date: str | None = None, db: Session = Depends
         exps = db.scalars(
             select(HistoricalCandle.expiry)
             .where(HistoricalCandle.trading_date == trade_date)
+            .where(HistoricalCandle.option_type.in_(["CE", "PE"]))
+            .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
             .where(HistoricalCandle.expiry.is_not(None))
             .distinct()
             .order_by(HistoricalCandle.expiry.asc())
@@ -401,6 +410,7 @@ def api_historical_strikes(trade_date: str, expiry: str, db: Session = Depends(g
         .where(HistoricalCandle.trading_date == trade_date)
         .where(HistoricalCandle.expiry == expiry)
         .where(HistoricalCandle.option_type.in_(["CE", "PE"]))
+        .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
         .distinct()
         .order_by(HistoricalCandle.strike_price.asc())
     ).all()
