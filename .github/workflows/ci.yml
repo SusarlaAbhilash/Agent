@@ -44,8 +44,13 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm install --package-lock-only --ignore-scripts
       - run: npm ci
-      - name: Report dependency advisories
+      - name: Enforce dependency audit
         run: |
-          npm audit --json > npm-audit.json || true
+          if npm audit --json > npm-audit.json; then
+            audit_status=0
+          else
+            audit_status=$?
+          fi
           node -e 'const r=require("./npm-audit.json"); for (const [name, item] of Object.entries(r.vulnerabilities || {})) console.log(JSON.stringify({name, severity:item.severity, direct:item.isDirect, range:item.range, fixAvailable:item.fixAvailable}));'
+          exit "$audit_status"
       - run: npm run build
