@@ -4,6 +4,7 @@ Deterministic Historical Backtest Engine & Manual Verification Builder (Sections
 from __future__ import annotations
 
 import csv
+from collections import defaultdict
 import io
 import uuid
 from dataclasses import dataclass
