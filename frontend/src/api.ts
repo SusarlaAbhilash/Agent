@@ -54,9 +54,17 @@ export const api = {
   getRepositoryHistoricalDataset: () => request<any>("/api/historical/repository-dataset"),
   importRepositoryHistoricalDataset: () =>
     request<any>("/api/historical/import-repository-dataset", { method: "POST" }),
-  uploadHistoricalFiles: async (files: FileList) => {
+  uploadHistoricalFiles: async (
+    files: FileList,
+    startDate?: string,
+    endDate?: string,
+    timestampConvention: "candle_start" | "candle_end" = "candle_start"
+  ) => {
     const formData = new FormData();
     Array.from(files).forEach((f) => formData.append("files", f));
+    if (startDate) formData.append("start_date", startDate);
+    if (endDate) formData.append("end_date", endDate);
+    formData.append("timestamp_convention", timestampConvention);
     const resp = await fetch("/api/historical/upload", { method: "POST", body: formData });
     if (!resp.ok) throw new Error(await resp.text());
     return resp.json();
