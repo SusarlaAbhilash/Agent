@@ -8,11 +8,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from app.backtest.engine import run_backtest
+from app.backtest.engine import _run_single_leg_backtest, run_backtest
 from app.config import IST
 from app.data_pipeline.importer import import_1m_dataset
 from app.db.base import Base
-from app.db.models import HistoricalCandle
+from app.db.models import HistoricalCandle, Instrument
 from app.db.session import get_db
 from app.main import app
 
@@ -196,3 +196,55 @@ def test_import_backtest_both_no_lookahead_and_api(tmp_path: Path):
         assert "NIFTY 25800 CE" in csv_resp.text
     finally:
         app.dependency_overrides.clear()
+
+
+
+def test_final_candle_entry_is_reported_unfilled_not_fabricated():
+    instrument = Instrument(
+        instrument_key="NSE_FO|99999|02-12-2025",
+        trading_symbol="NIFTY 25800 CE 02 DEC 25",
+        instrument_type="CE",
+        option_type="CE",
+        strike_price=25800.0,
+        expiry="2025-12-02",
+        lot_size=75,
+        verified=True,
+    )
+    timestamp = datetime(2025, 11, 26, 15, 29, tzinfo=IST)
+    epoch = int(timestamp.timestamp())
+    candle = {
+        "timestamp": timestamp.isoformat(),
+        "epoch_sec": epoch,
+        "trading_date": "2025-11-26",
+        "open": 100.0,
+        "high": 106.0,
+        "low": 99.0,
+        "close": 105.0,
+        "volume": 1000.0,
+        "oi": 50000.0,
+        "rsi": 35.0,
+        "prev_rsi": 25.0,
+        "is_complete": True,
+    }
+
+    trades, annotated, reason = _run_single_leg_backtest(
+        candles=[candle],
+        opp_rsi_by_epoch={epoch: 55.0},
+        nifty_rsi_by_epoch={epoch: (25.0, 35.0)},
+        instrument=instrument,
+        trade_date="2025-11-26",
+        timeframe="1m",
+        quantity=75,
+        charges_per_trade=40.0,
+        allow_incomplete_5m=False,
+    )
+
+    assert reason is None
+    assert len(trades) == 1
+    assert trades[0]["unresolved"] is True
+    assert trades[0]["unfilled_entry"] is True
+    assert trades[0]["entry_timestamp"] is None
+    assert trades[0]["entry_price"] is None
+    assert trades[0]["entry_signal_timestamp"] == timestamp.isoformat()
+    assert annotated[0]["marker"] is None
+    assert "no next candle" in trades[0]["exit_explanation"].lower()
