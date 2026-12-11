@@ -313,3 +313,70 @@ def test_incomplete_5m_bar_is_excluded_from_rsi_sequence():
     assert rsi_values[15] is None
     assert rsi_values[16] == expected[15]
     assert previous_values[16] == expected[14]
+
+
+
+def test_exit_signal_on_entry_fill_candle_is_scheduled_for_following_open():
+    instrument = Instrument(
+        instrument_key="NSE_FO|99998|02-12-2025",
+        trading_symbol="NIFTY 25800 CE 02 DEC 25",
+        instrument_type="CE",
+        option_type="CE",
+        strike_price=25800.0,
+        expiry="2025-12-02",
+        lot_size=65,
+        verified=True,
+    )
+    start = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+    candles = []
+    for index, (open_price, close, prev_rsi, rsi) in enumerate([
+        (100.0, 105.0, 25.0, 35.0),  # signal entry at close
+        (110.0, 115.0, 35.0, 65.0),  # entry fills at open; exit signal at this close
+        (125.0, 122.0, 65.0, 70.0),  # exit fills at open
+    ]):
+        ts = start + timedelta(minutes=index)
+        candles.append({
+            "timestamp": ts.isoformat(),
+            "epoch_sec": int(ts.timestamp()),
+            "trading_date": "2025-11-26",
+            "open": open_price,
+            "high": max(open_price, close) + 1.0,
+            "low": min(open_price, close) - 1.0,
+            "close": close,
+            "volume": 1000.0,
+            "rsi": rsi,
+            "prev_rsi": prev_rsi,
+            "is_complete": True,
+        })
+
+    opposite = {candle["epoch_sec"]: 50.0 for candle in candles}
+    nifty = {
+        candles[0]["epoch_sec"]: (25.0, 35.0),
+        candles[1]["epoch_sec"]: (35.0, 40.0),
+        candles[2]["epoch_sec"]: (40.0, 45.0),
+    }
+
+    trades, annotated, reason = _run_single_leg_backtest(
+        candles=candles,
+        opp_rsi_by_epoch=opposite,
+        nifty_rsi_by_epoch=nifty,
+        instrument=instrument,
+        trade_date="2025-11-26",
+        timeframe="1m",
+        quantity=65,
+        charges_per_trade=40.0,
+        allow_incomplete_5m=False,
+    )
+
+    assert reason is None
+    assert len(trades) == 1
+    trade = trades[0]
+    assert trade["unresolved"] is False
+    assert trade["entry_timestamp"] == candles[1]["timestamp"]
+    assert trade["entry_price"] == 110.0
+    assert trade["entry_signal_timestamp"] == candles[0]["timestamp"]
+    assert trade["exit_signal_timestamp"] == candles[1]["timestamp"]
+    assert trade["exit_timestamp"] == candles[2]["timestamp"]
+    assert trade["exit_price"] == 125.0
+    assert annotated[1]["marker"] == "ENTRY"
+    assert annotated[2]["marker"] == "EXIT"
