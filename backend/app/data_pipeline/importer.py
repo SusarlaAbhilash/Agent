@@ -118,6 +118,8 @@ def _extract_json_rows(raw: Any) -> list[dict[str, Any]]:
                             "option_type": meta.get("option_type", raw.get("option_type")),
                             "expiry": meta.get("expiry", raw.get("expiry")),
                             "lot_size": meta.get("lot_size", raw.get("lot_size", 75)),
+                            "expiry_type": meta.get("expiry_type", raw.get("expiry_type")),
+                            "weekly": meta.get("weekly", raw.get("weekly")),
                         }
                     )
             return rows
@@ -143,6 +145,19 @@ def _parse_timestamp(raw_ts: Any, timestamp_convention: str) -> datetime | None:
     if timestamp_convention == "candle_end":
         ts = ts - timedelta(minutes=1)
     return ts.replace(second=0, microsecond=0)
+
+
+def _parse_optional_bool(value: Any) -> bool | None:
+    if value is None or pd.isna(value):
+        return None
+    if isinstance(value, bool):
+        return value
+    normalized = str(value).strip().lower()
+    if normalized in {"true", "1", "yes", "y", "weekly"}:
+        return True
+    if normalized in {"false", "0", "no", "n", "monthly"}:
+        return False
+    return None
 
 
 def _is_excluded_instrument(instrument_key: str, trading_symbol: str, option_type: Any) -> bool:
@@ -355,7 +370,7 @@ def import_1m_dataset(
     touched_dates: set[str] = set()
     touched_keys: set[str] = set()
     instruments_cache: dict[str, dict[str, Any]] = {}
-    expiries_cache: set[str] = set()
+    expiries_cache: dict[str, dict[str, Any]] = {}
 
     try:
         meta_counts = import_manifest_and_mapping(db, manifest_path=manifest_path, atm_mapping_path=atm_mapping_path)
@@ -458,8 +473,20 @@ def import_1m_dataset(
                     expiry = str(rec["expiry"]).strip() if pd.notna(rec.get("expiry")) and str(rec.get("expiry")).strip() else None
                     lot_size = int(rec.get("lot_size") or 75)
 
+                    weekly_flag = _parse_optional_bool(rec.get("weekly"))
+                    expiry_type_raw = rec.get("expiry_type")
+                    expiry_type = (
+                        str(expiry_type_raw).strip().lower()
+                        if pd.notna(expiry_type_raw) and str(expiry_type_raw).strip().lower() in {"weekly", "monthly"}
+                        else ("weekly" if weekly_flag is True else "monthly" if weekly_flag is False else "unknown")
+                    )
                     if expiry:
-                        expiries_cache.add(expiry)
+                        current_expiry = expiries_cache.get(expiry)
+                        if current_expiry is None or (not current_expiry["verified"] and expiry_type != "unknown"):
+                            expiries_cache[expiry] = {
+                                "expiry_type": expiry_type,
+                                "verified": expiry_type in {"weekly", "monthly"},
+                            }
                     if ikey not in instruments_cache:
                         instruments_cache[ikey] = {
                             "instrument_key": ikey,
@@ -469,7 +496,8 @@ def import_1m_dataset(
                             "strike_price": strike,
                             "option_type": opt_type_clean,
                             "expiry": expiry,
-                            "weekly_flag": bool(rec["weekly"]) if pd.notna(rec.get("weekly")) else None,
+                            "expiry_type": expiry_type if expiry else None,
+                            "weekly_flag": weekly_flag,
                             "lot_size": lot_size,
                             "is_active": False,
                             "verified": True,
@@ -514,13 +542,13 @@ def import_1m_dataset(
                 HistoricalExpiry,
                 [
                     {
-                        "expiry_date": e,
-                        "expiry_type": "weekly",
+                        "expiry_date": expiry_date,
+                        "expiry_type": metadata["expiry_type"],
                         "underlying": UNDERLYING_SYMBOL,
                         "source": "import",
-                        "verified": True,
+                        "verified": metadata["verified"],
                     }
-                    for e in sorted(expiries_cache)
+                    for expiry_date, metadata in sorted(expiries_cache.items())
                 ],
                 ["expiry_date"],
             )
