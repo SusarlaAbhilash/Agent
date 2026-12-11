@@ -14,7 +14,7 @@ load_dotenv(BASE_DIR / ".env")
 load_dotenv(BASE_DIR.parent / ".env")
 
 IST = ZoneInfo("Asia/Kolkata")
-STRATEGY_VERSION = "nifty_rsi_14_30_60_v1"
+STRATEGY_VERSION = "nifty_rsi_14_30_60_v2_next_open"
 UNDERLYING_KEY = "NSE_INDEX|Nifty 50"
 UNDERLYING_SYMBOL = "NIFTY 50"
 
