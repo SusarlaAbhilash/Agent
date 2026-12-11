@@ -1,7 +1,7 @@
 name: CI
 
 permissions:
-  contents: write
+  contents: read
 
 on:
   push:
@@ -45,16 +45,3 @@ jobs:
           npm audit --json > npm-audit.json || true
           node -e 'const r=require("./npm-audit.json"); for (const [name, item] of Object.entries(r.vulnerabilities || {})) console.log(JSON.stringify({name, severity:item.severity, direct:item.isDirect, range:item.range, fixAvailable:item.fixAvailable}));'
       - run: npm run build
-      - name: Commit regenerated lockfile on branch pushes
-        if: github.event_name == 'push'
-        working-directory: .
-        run: |
-          if git diff --quiet -- frontend/package-lock.json; then
-            echo "package-lock.json is already current"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add frontend/package-lock.json
-          git commit -m "chore(frontend): refresh lockfile for patched Vite"
-          git push origin "HEAD:$GITHUB_REF_NAME"
