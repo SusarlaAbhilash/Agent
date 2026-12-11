@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.backtest.engine import export_backtest_csv, run_backtest
@@ -343,6 +343,10 @@ def api_historical_coverage(db: Session = Depends(get_db)) -> dict[str, Any]:
             func.sum(case((HistoricalCandle.instrument_key == UNDERLYING_KEY, 1), else_=0)).label("spot_candles"),
             func.sum(case((HistoricalCandle.option_type.in_(["CE", "PE"]), 1), else_=0)).label("option_candles"),
         )
+        .where(or_(
+            HistoricalCandle.instrument_key == UNDERLYING_KEY,
+            (HistoricalCandle.option_type.in_(["CE", "PE"]) & HistoricalCandle.trading_symbol.like("NIFTY %")),
+        ))
         .group_by(HistoricalCandle.trading_date)
         .order_by(HistoricalCandle.trading_date.asc())
     ).all()
