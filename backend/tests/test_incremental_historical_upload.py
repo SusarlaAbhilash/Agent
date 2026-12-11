@@ -150,3 +150,37 @@ def test_upstox_json_requires_explicit_instrument_metadata():
     payload = {"status": "success", "data": {"candles": [["2026-12-02T09:15:00+05:30", 100, 101, 99, 100, 10, 500] ]}}
     with pytest.raises(ValueError, match="missing instrument_key metadata"):
         _extract_json_rows(payload)
+
+def test_uploaded_option_contract_preserves_monthly_expiry_and_false_weekly_flag(tmp_path: Path):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'expiry_meta.db').as_posix()}", future=True)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    source = tmp_path / "monthly_option.csv"
+    rows = [
+        "timestamp,open,high,low,close,volume,instrument_key,trading_symbol,option_type,strike_price,expiry,weekly,lot_size"
+    ]
+    start = datetime(2026, 12, 2, 9, 15, tzinfo=IST)
+    for minute in range(5):
+        timestamp = (start + timedelta(minutes=minute)).isoformat()
+        rows.append(
+            f"{timestamp},100,101,99,100,100,NSE_FO|123456|31-12-2026,"
+            "NIFTY 26000 CE 31 DEC 26,CE,26000,2026-12-31,False,65"
+        )
+    source.write_text("\n".join(rows), encoding="utf-8")
+
+    with Session() as db:
+        result = import_1m_dataset(db, file_paths=[source], job_id="imp_monthly_expiry")
+        instrument = db.scalar(
+            select(Instrument).where(Instrument.instrument_key == "NSE_FO|123456|31-12-2026")
+        )
+        expiry = db.scalar(select(HistoricalExpiry).where(HistoricalExpiry.expiry_date == "2026-12-31"))
+
+        assert result["records_inserted"] == 5
+        assert instrument is not None
+        assert instrument.weekly_flag is False
+        assert instrument.expiry_type == "monthly"
+        assert expiry is not None
+        assert expiry.expiry_type == "monthly"
+        assert expiry.verified is True
+
+    engine.dispose()
