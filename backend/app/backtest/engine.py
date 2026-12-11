@@ -716,6 +716,16 @@ def run_backtest(
                 "overlays": ov,
                 "no_trade_reason": "PE is a confirmation/filter chart only. The strategy never opens PE positions.",
             }
+            no_trade_reports.append({
+                "option_type": "PE",
+                "strike_price": strike,
+                "instrument_key": inst.instrument_key,
+                "trading_symbol": inst.trading_symbol,
+                "expiry": expiry,
+                "trade_date": trade_date,
+                "message": "PE is used only as an entry filter. PE trades are disabled.",
+                "reason": "PE RSI > 60 blocks the paired CE entry; PE never generates a position",
+            })
 
         tf_trades.sort(key=lambda t: (t["entry_epoch"], t["option_type"], t["strike_price"]))
         for idx, t in enumerate(tf_trades, start=1):
