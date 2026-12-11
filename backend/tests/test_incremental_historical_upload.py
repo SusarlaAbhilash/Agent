@@ -10,6 +10,7 @@ from app.config import IST
 from app.data_pipeline.importer import import_1m_dataset
 from app.db.base import Base
 from app.db.models import DataImportJob, GeneratedFiveMinCandle, HistoricalCandle, HistoricalExpiry, Instrument
+from app.main import api_historical_dates
 
 
 def _write_spot_csv(path: Path, trading_dates: list[str]) -> Path:
@@ -182,5 +183,55 @@ def test_uploaded_option_contract_preserves_monthly_expiry_and_false_weekly_flag
         assert expiry is not None
         assert expiry.expiry_type == "monthly"
         assert expiry.verified is True
+
+    engine.dispose()
+
+def test_custom_pine_date_calendar_includes_option_only_sessions(tmp_path: Path):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'option_dates.db').as_posix()}", future=True)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+
+    with Session() as db:
+        db.add_all(
+            [
+                HistoricalCandle(
+                    instrument_key="NSE_INDEX|Nifty 50",
+                    trading_symbol="NIFTY 50",
+                    instrument_type="INDEX",
+                    trading_date="2026-12-09",
+                    timestamp="2026-12-09T09:15:00+05:30",
+                    epoch_sec=1796787900,
+                    open=26000,
+                    high=26001,
+                    low=25999,
+                    close=26000,
+                    volume=1000,
+                    lot_size=75,
+                    source_version="test",
+                ),
+                HistoricalCandle(
+                    instrument_key="NSE_FO|123456|10-12-2026",
+                    trading_symbol="NIFTY 26000 PE 10 DEC 26",
+                    instrument_type="PE",
+                    strike_price=26000,
+                    option_type="PE",
+                    expiry="2026-12-10",
+                    trading_date="2026-12-10",
+                    timestamp="2026-12-10T09:15:00+05:30",
+                    epoch_sec=1796874300,
+                    open=100,
+                    high=101,
+                    low=99,
+                    close=100,
+                    volume=1000,
+                    lot_size=65,
+                    source_version="test",
+                ),
+            ]
+        )
+        db.commit()
+
+        assert api_historical_dates(db=db) == ["2026-12-09"]
+        assert api_historical_dates(include_options=True, db=db) == ["2026-12-10", "2026-12-09"]
 
     engine.dispose()
