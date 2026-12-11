@@ -714,6 +714,8 @@ def api_run_backtest_range(req: BacktestRangeRequest, db: Session = Depends(get_
                 expiry = db.scalar(
                     select(HistoricalCandle.expiry)
                     .where(HistoricalCandle.trading_date == trade_date)
+                    .where(HistoricalCandle.option_type.in_(["CE", "PE"]))
+                    .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
                     .where(HistoricalCandle.expiry.is_not(None))
                     .where(HistoricalCandle.expiry >= trade_date)
                     .order_by(HistoricalCandle.expiry.asc())
