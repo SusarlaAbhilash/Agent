@@ -421,3 +421,65 @@ strategy("Unsupported Pyramiding", pyramiding=2)
         assert "Pyramiding is not supported" in str(exc)
     else:
         raise AssertionError("Pyramiding must fail explicitly in the single-position runtime.")
+
+
+
+def test_strategy_close_respects_from_entry_id():
+    source = """//@version=5
+strategy("Entry ID Close", process_orders_on_close=true)
+if bar_index == 0
+    strategy.entry("LONG_A", strategy.long)
+if bar_index == 1
+    strategy.close("LONG_B")
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    timestamps = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(3)]
+    candles = [
+        {
+            "timestamp": ts.isoformat(),
+            "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts in timestamps
+    ]
+
+    result = execute_pine_on_candles(compiled=compiled, candles=candles, instrument_meta={"lot_size": 65})
+
+    assert len(result["trades"]) == 1
+    assert result["trades"][0]["unresolved"] is True
+    assert result["trades"][0]["exit_fill_time"] is None
+
+
+def test_strategy_close_rejects_partial_quantity_instead_of_full_close():
+    source = """//@version=5
+strategy("Partial Close Guard", process_orders_on_close=true)
+if bar_index == 0
+    strategy.entry("L", strategy.long)
+if bar_index == 1
+    strategy.close("L", qty_percent=50)
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    timestamps = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(2)]
+    candles = [
+        {
+            "timestamp": ts.isoformat(),
+            "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts in timestamps
+    ]
+
+    try:
+        execute_pine_on_candles(compiled=compiled, candles=candles, instrument_meta={"lot_size": 65})
+    except Exception as exc:
+        assert "Partial strategy.close qty_percent is not supported" in str(exc)
+    else:
+        raise AssertionError("Partial strategy.close must fail explicitly in the single-position runtime.")
