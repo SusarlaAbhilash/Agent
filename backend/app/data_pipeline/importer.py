@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -159,8 +160,20 @@ def _upsert_ignore(db: Session, model: Any, rows: list[dict[str, Any]], conflict
         return 0
     dialect = db.bind.dialect.name if db.bind is not None else "sqlite"
     num_cols = max(1, len(rows[0]))
-    # SQLite limits bound parameters per statement (~999-32766); stay safely below 900 vars/stmt
-    batch_size = 2000 if dialect == "postgresql" else max(1, 900 // num_cols)
+    if dialect == "postgresql":
+        batch_size = 2000
+    else:
+        # Use the running SQLite library's actual bind-variable limit. The old
+        # fixed 900-variable budget forced a 4.08M-row year import into ~100k
+        # tiny INSERT statements on modern SQLite builds (32,766 bind limit).
+        parameter_limit = 999
+        try:
+            raw_connection = db.connection().connection.driver_connection
+            parameter_limit = int(raw_connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+        except (AttributeError, TypeError, ValueError, sqlite3.Error):
+            pass
+        safe_parameters = max(100, parameter_limit - 100)
+        batch_size = max(1, min(5000, safe_parameters // num_cols))
     inserted_est = 0
     for i in range(0, len(rows), batch_size):
         chunk = rows[i : i + batch_size]
