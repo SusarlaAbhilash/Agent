@@ -35,7 +35,8 @@ def _build_deterministic_csvs(tmp_path: Path):
 
     for i in range(100):
         ts = (start + timedelta(minutes=i)).isoformat()
-        spot_c = 25800.0 + i * 0.5
+        # Keep the underlying RSI aligned with the synthetic CE recovery for this fixture.
+        spot_c = 26000.0 + (ce_closes[i] - 200.0) * 10.0
         spot_rows.append(f"{ts},{spot_c - 1},{spot_c + 2},{spot_c - 2},{spot_c},0,0,NSE_INDEX|Nifty 50")
 
         ce_c = ce_closes[i]
