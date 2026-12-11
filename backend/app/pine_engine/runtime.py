@@ -351,20 +351,20 @@ def execute_pine_on_candles(
 
         if isinstance(node, BinaryNode):
             if node.op == "and":
-                l = _eval_expr(node.left, bar_idx, cur_bar)
-                return bool(l) and bool(_eval_expr(node.right, bar_idx, cur_bar))
+                left_value = _eval_expr(node.left, bar_idx, cur_bar)
+                return bool(left_value) and bool(_eval_expr(node.right, bar_idx, cur_bar))
             if node.op == "or":
-                l = _eval_expr(node.left, bar_idx, cur_bar)
-                return bool(l) or bool(_eval_expr(node.right, bar_idx, cur_bar))
-            l = _eval_expr(node.left, bar_idx, cur_bar)
-            r = _eval_expr(node.right, bar_idx, cur_bar)
+                left_value = _eval_expr(node.left, bar_idx, cur_bar)
+                return bool(left_value) or bool(_eval_expr(node.right, bar_idx, cur_bar))
+            left_value = _eval_expr(node.left, bar_idx, cur_bar)
+            right_value = _eval_expr(node.right, bar_idx, cur_bar)
             if node.op == "==":
-                return False if (_is_na(l) or _is_na(r)) else l == r
+                return False if (_is_na(left_value) or _is_na(right_value)) else left_value == right_value
             if node.op == "!=":
-                return True if (_is_na(l) or _is_na(r)) else l != r
+                return True if (_is_na(l) or _is_na(r)) else left_value != right_value
             if _is_na(l) or _is_na(r):
                 return False if node.op in {"<", "<=", ">", ">="} else None
-            lf, rf = float(l), float(r)
+            lf, rf = float(left_value), float(right_value)
             if node.op == "+":
                 return lf + rf
             if node.op == "-":
@@ -516,10 +516,10 @@ def execute_pine_on_candles(
             diff = fv - st["prev"]
             st["prev"] = fv
             g = diff if diff > 0.0 else 0.0
-            l = -diff if diff < 0.0 else 0.0
+            loss_value = -diff if diff < 0.0 else 0.0
             if st["avg_g"] is None:
                 st["gains"].append(g)
-                st["losses"].append(l)
+                st["losses"].append(loss_value)
                 if len(st["gains"]) == length:
                     st["avg_g"] = sum(st["gains"]) / length
                     st["avg_l"] = sum(st["losses"]) / length
@@ -544,9 +544,9 @@ def execute_pine_on_candles(
             return min(win) if len(ta_store.series[site_id]) >= length and len(win) == length else None
 
         if fn in {"ta.tr", "tr"}:
-            h, l = float(cur_bar["high"]), float(cur_bar["low"])
+            high, low = float(cur_bar["high"]), float(cur_bar["low"])
             pc = builtin_series["close"][-2] if len(builtin_series["close"]) >= 2 else None
-            return (h - l) if pc is None else max(h - l, abs(h - pc), abs(l - pc))
+            return (high - low) if pc is None else max(high - low, abs(high - pc), abs(low - pc))
 
         if fn in {"ta.atr", "atr"}:
             args = _get_args_dict(node, ["length"], bar_idx, cur_bar)
@@ -823,16 +823,16 @@ def execute_pine_on_candles(
         if (i & 255) == 0 and (time.monotonic() - t_start) > max_exec_seconds:
             raise PineRuntimeError(f"Execution exceeded {max_exec_seconds:.1f}s sandbox CPU budget for {len(candles)} bars")
 
-        o, h, l, c = float(bar["open"]), float(bar["high"]), float(bar["low"]), float(bar["close"])
+        o, h, low, c = float(bar["open"]), float(bar["high"]), float(bar["low"]), float(bar["close"])
         v = float(bar.get("volume") or 0.0)
         builtin_series["open"].append(o)
         builtin_series["high"].append(h)
         builtin_series["low"].append(l)
         builtin_series["close"].append(c)
         builtin_series["volume"].append(v)
-        builtin_series["hl2"].append((h + l) / 2.0)
-        builtin_series["hlc3"].append((h + l + c) / 3.0)
-        builtin_series["ohlc4"].append((o + h + l + c) / 4.0)
+        builtin_series["hl2"].append((h + low) / 2.0)
+        builtin_series["hlc3"].append((h + low + c) / 3.0)
+        builtin_series["ohlc4"].append((o + h + low + c) / 4.0)
         builtin_series["bar_index"].append(i)
         builtin_series["time"].append(bar["epoch_sec"] * 1000)
         signal_flags_by_bar.append({})
@@ -847,7 +847,7 @@ def execute_pine_on_candles(
                     if po["order_type"] == "MARKET":
                         _fill_entry(po, bar, i, o)
                     elif po["order_type"] == "LIMIT" and po["limit"] is not None:
-                        if l <= po["limit"]:
+                        if low <= po["limit"]:
                             _fill_entry(po, bar, i, min(o, po["limit"]))
                         else:
                             remaining.append(po)
