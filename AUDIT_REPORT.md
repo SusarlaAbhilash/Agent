@@ -10,11 +10,12 @@ Reviewed the repository's historical importer, 1m-to-5m aggregator and validator
 2. **Historical coverage was not visible** — added an API and Backtest-page coverage panel reporting the actual imported NIFTY 50 trading-day count, date span, and 1m candle count from the connected database.
 3. **Only one day could be backtested per request** — added date-range backtesting. It enumerates NIFTY spot sessions in the selected date range, resolves the nearest expiry separately for each date, uses that day's available strikes, reports skipped dates, persists each daily run, and returns compact per-day trade reports. Charts are fetched only when a specific day is opened, avoiding a huge multi-month chart response.
 4. **Same-close fills caused optimistic results** — historical backtests now confirm signals at candle close and execute at the next available candle open. Signal and fill timestamps/prices are retained separately. Final-candle signals without a following executable bar are explicitly unresolved/unfilled and are not persisted as executed trades.
-5. **PE trades were incorrectly possible** — built-in backtest and live signal evaluation now execute CE only. PE remains a timestamp-aligned RSI filter and chart; PE never opens a position.
-6. **NIFTY confirmation was missing from historical CE entry evaluation** — backtest entry now requires both NIFTY spot RSI and CE RSI to recover from <=30 to >30 on the same confirmed timestamp, a green CE candle, and PE RSI <=60 at that timestamp. Missing/stale PE data blocks the entry.
-7. **Unrelated NSE_FO instruments could pass the import filter** — the importer and historical selectors now scope option records to the NIFTY symbol family and exclude BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, BANKEX, and stock options.
-8. **Chart rendering lifecycle** — chart containers now have explicit heights; candle series are sorted and deduplicated by epoch before calling Lightweight Charts; chart callbacks/maps use refs so live candle updates do not destroy and recreate chart instances; markers show actual next-bar execution prices.
-9. **Automated verification** — added regression tests for LFS pointers and NIFTY-only filtering, updated next-open execution assertions, added NIFTY RSI entry-filter tests, and introduced backend pytest + frontend TypeScript/Vite CI.
+5. **CE/PE execution and filtering** — both CE and PE can independently open long-option positions in the built-in historical backtest and live signal engine. Each leg requires its own RSI recovery and green candle, the NIFTY spot RSI recovery on the exact same confirmed timestamp, and the opposite option RSI <=60 at that timestamp. Missing/stale opposite-option RSI blocks entry. Exits are evaluated on the held leg's own RSI; opposite-option and NIFTY filters do not block exits.
+6. **NIFTY confirmation** — both historical and live CE/PE entries require NIFTY spot RSI to recover from <=30 to >30 on the same timestamp as the option signal. The audit report previously described CE-only execution; that statement was stale and has been corrected to match the inspected engine and regression tests.
+7. **No-trade explanations** — corrected the built-in backtest so a missing opposite-option filter identifies the correct leg (CE entries require PE RSI; PE entries require CE RSI), and NIFTY-recovery explanations identify the selected option leg. Added regression coverage for both CE and PE.
+8. **Unrelated NSE_FO instruments could pass the import filter** — the importer and historical selectors now scope option records to the NIFTY symbol family and exclude BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, BANKEX, and stock options.
+9. **Chart rendering lifecycle** — chart containers now have explicit heights; candle series are sorted and deduplicated by epoch before calling Lightweight Charts; chart callbacks/maps use refs so live candle updates do not destroy and recreate chart instances; markers show actual next-bar execution prices.
+10. **Automated verification** — added regression tests for LFS pointers and NIFTY-only filtering, next-open execution, NIFTY RSI entry filtering, CE/PE live signals, no-trade explanations, and Pine execution semantics. Latest verified CI on commit `0811697f09e9d117d54357f779998adf053c0ecf` passed backend pytest (39 passed), Alembic migrations, frontend TypeScript/Vite build, and npm audit (0 vulnerabilities).
 
 ## Historical data evidence in repository
 
@@ -25,15 +26,25 @@ The committed `historical_data/output_1m/run_summary 1 min.json` reports:
 - Options: 4,080,650 candles across 3,210 contracts
 - Reported download failures: 0
 
+The committed contract manifest was independently parsed: 3,210 unique contract rows, 1,605 CE and 1,605 PE, all marked `ok`; the daily ATM mapping has 247 rows, all marked `ok`, with 42 expected/found contracts per trading day. The manifest records both 65- and 75-unit lot sizes, so historical sizing must use each contract's recorded lot size rather than applying one current lot size to the whole year.
+
 The summary also records a three-day recent-refetch setting. That setting is a downloader refresh window, not the total historical dataset length.
 
 ## Important validation limits
 
 - The actual 586 MB options CSV object is not present in GitHub's ordinary file content; only its Git LFS pointer is available. The live database and deployment environment are not accessible through repository access, so its current imported row counts and live chart behavior cannot be directly observed from this audit.
 - The new coverage panel/API is the authoritative check after deployment. If it reports only three trading days, materialize/upload the complete dataset and run a full-range import.
-- A complete CI run is required before merging. The current audit branch has a draft PR; no changes have been merged to main.
+- The current audit branch has a draft PR; no changes have been merged to `main`. The 222 recent CI runs inspected include 82 failed runs across 50 distinct failing commits (push/PR duplicates account for repeated runs). Their logs showed transient implementation failures during the iterative repair cycle: stale frontend lockfile, TypeScript model/API mismatches, missing Python imports/arguments, a live event payload assertion mismatch, and Pine trailing-stop fill/reason mismatches. These failure signatures are cleared by the latest passing commit; the current commit must remain the one validated by CI.
 - The multi-day runner creates and persists one BacktestRun per trading day. Very large ranges with every available strike can still be computationally intensive; range mode skips visual overlay calculations and returns compact summaries, while full charts are loaded per day on demand.
 - Live broker execution timing remains broker-dependent. Historical next-bar-open fills are a deterministic backtest assumption and are not a promise of actual live fills.
+
+## Current CI status
+
+- Latest push CI: [run 48879092545](https://github.com/SusarlaAbhilash/Agent/actions/runs/48879092545) — PASS on `0811697f09e9d117d54357f779998adf053c0ecf`.
+- Latest pull-request CI: [run 48879097351](https://github.com/SusarlaAbhilash/Agent/actions/runs/48879097351) — PASS on the same commit.
+- Backend: Alembic SQLite migration chain passed; pytest 39 passed (2 dependency deprecation warnings).
+- Frontend: lockfile synchronization, `npm ci`, npm audit (0 vulnerabilities), and `npm run build` passed.
+- The branch also defines `Refresh Frontend Lock`; no separate run for that workflow was returned in the inspected run history. The main CI workflow performs lockfile synchronization and clean installation directly.
 
 ## Deploy / verify
 
