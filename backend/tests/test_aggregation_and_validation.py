@@ -138,3 +138,46 @@ def test_db_rebuild_preserves_1m_and_detects_tamper():
         assert report_fail.aggregation_status == "FAIL"
         assert report_fail.backtest_readiness_status == "FAIL"
         assert len(report_fail.failures_json) >= 1
+
+
+
+def test_validator_detects_missing_generated_5m_interval_and_completeness_mismatch():
+    eng = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+    with Session() as db:
+        for minute in range(15, 20):
+            timestamp = f"2025-11-26T09:{minute:02d}:00+05:30"
+            db.add(HistoricalCandle(
+                instrument_key="NSE_INDEX|Nifty 50",
+                trading_symbol="NIFTY 50",
+                instrument_type="INDEX",
+                trading_date="2025-11-26",
+                timestamp=timestamp,
+                epoch_sec=1764128700 + (minute - 15) * 60,
+                open=25800.0 + minute,
+                high=25810.0 + minute,
+                low=25795.0 + minute,
+                close=25805.0 + minute,
+                volume=0.0,
+                oi=0.0,
+                lot_size=75,
+                source_version="v1",
+            ))
+        db.commit()
+        rebuild_5m_for_scope(db, source_version="v1")
+
+        bar = db.scalar(select(GeneratedFiveMinCandle))
+        assert bar is not None
+        bar.is_complete = False
+        db.commit()
+
+        completeness_report = validate_5m_aggregation(db, source_version="v1")
+        assert completeness_report.aggregation_status == "FAIL"
+        assert any(item["check"] == "ohlcv_oi_match" for item in completeness_report.failures_json)
+
+        db.delete(bar)
+        db.commit()
+        missing_report = validate_5m_aggregation(db, source_version="v1")
+        assert missing_report.aggregation_status == "FAIL"
+        assert any(item["check"] == "missing_5m_interval" for item in missing_report.failures_json)
