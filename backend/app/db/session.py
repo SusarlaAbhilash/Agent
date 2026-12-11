@@ -67,15 +67,16 @@ def _seed_defaults(db: Session) -> None:
         db.add(
             StrategyVersion(
                 version_tag=STRATEGY_VERSION,
-                description="NIFTY Options Buying RSI(14) Wilder RMA 30/60 exact strategy",
+                description="NIFTY CE/PE options buying RSI(14) Wilder RMA strategy with NIFTY spot confirmation, opposite-leg filter, and next-bar-open backtest fills",
                 rules_json={
                     "indicator": "RSI",
                     "period": 14,
                     "method": "wilder_rma",
                     "source": "close",
-                    "entry": "prev_rsi <= 30 and curr_rsi > 30 and close > open and opposite_rsi <= 60",
-                    "exit": "prev_rsi < 60 and curr_rsi >= 60",
-                    "execution_model": "next_candle_open",
+                    "five_minute_input": "complete_generated_intervals_only",
+                    "entry": "option_prev_rsi <= 30 and option_curr_rsi > 30 and nifty_spot_prev_rsi <= 30 and nifty_spot_curr_rsi > 30 and close > open and opposite_option_rsi <= 60",
+                    "exit": "option_prev_rsi < 60 and option_curr_rsi >= 60",
+                    "execution_model": "next_candle_open_for_backtest; actual_broker_fill_for_live",
                 },
             )
         )
