@@ -382,6 +382,7 @@ const SectionView: React.FC<{
 
 export const BacktestPage: React.FC<Props> = ({ theme }) => {
   const [dates, setDates] = useState<string[]>([]);
+  const [coverage, setCoverage] = useState<any | null>(null);
   const [tradeDate, setTradeDate] = useState<string>("");
   const [rangeStartDate, setRangeStartDate] = useState<string>("");
   const [rangeEndDate, setRangeEndDate] = useState<string>("");
@@ -404,6 +405,7 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    api.getHistoricalCoverage().then(setCoverage).catch(() => {});
     api.getHistoricalDates().then((d) => {
       setDates(d);
       if (d.length > 0) {
@@ -537,6 +539,14 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
 
   return (
     <div className="space-y-4">
+      {coverage && (
+        <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-sm sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-900">
+          <div><div className="text-slate-500">Imported trading days</div><div className="font-mono text-lg font-bold">{coverage.trading_days}</div></div>
+          <div><div className="text-slate-500">1-minute candles</div><div className="font-mono text-lg font-bold">{Number(coverage.total_1m_candles || 0).toLocaleString("en-IN")}</div></div>
+          <div><div className="text-slate-500">First available date</div><div className="font-mono font-semibold">{coverage.first_date || "—"}</div></div>
+          <div><div className="text-slate-500">Last available date</div><div className="font-mono font-semibold">{coverage.last_date || "—"}</div></div>
+        </div>
+      )}
       <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-end gap-3">
           <div>
