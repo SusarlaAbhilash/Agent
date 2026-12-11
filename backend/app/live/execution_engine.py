@@ -1,6 +1,7 @@
 """Transaction-safe Order, Position, Risk, Retry, and Broker Reconciliation Engine (Sections 4, 8, 20)."""
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import datetime
 from typing import Any
@@ -67,6 +68,8 @@ class ExecutionEngine:
             return False, "Unverified instrument key or expiry"
         if quantity <= 0:
             return False, "Invalid order quantity"
+        if not math.isfinite(reference_price) or reference_price <= 0:
+            return False, "Invalid reference price"
 
         open_positions = db.scalars(select(OpenPosition)).all()
         if any(p.instrument_key == instrument_key for p in open_positions):
