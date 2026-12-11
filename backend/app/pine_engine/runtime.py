@@ -98,6 +98,9 @@ def execute_pine_on_candles(
         raise PineRuntimeError(f"Candle count {len(candles)} exceeds sandbox limit {MAX_BARS_LIMIT}")
 
     t_start = time.monotonic()
+    # Allow longer but bounded execution windows for large, legitimate one-year
+    # datasets. The per-bar interpreter remains sandboxed and capped at 30 sec.
+    max_exec_seconds = max(5.0, min(30.0, 5.0 + (len(candles) / 5000.0)))
     inputs_override = user_inputs or {}
     exec_cfg = execution_settings or {}
     meta = instrument_meta or {}
@@ -119,6 +122,10 @@ def execute_pine_on_candles(
     commission_per_order = float(exec_cfg.get("charges_per_order", compiled.strategy_meta.get("commission_value", 0.0)))
     slippage_ticks = float(exec_cfg.get("slippage", compiled.strategy_meta.get("slippage", 0.0)))
     pyramiding = int(exec_cfg.get("pyramiding", compiled.strategy_meta.get("pyramiding", 0)))
+    if pyramiding != 0:
+        raise PineRuntimeError(
+            "Pyramiding is not supported by this single-position backtester. Set pyramiding=0 to avoid inaccurate position and P&L simulation."
+        )
 
     # Indicator signal mapping (for indicator() scripts)
     entry_signal_name = exec_cfg.get("entry_signal_name")
@@ -794,8 +801,8 @@ def execute_pine_on_candles(
     # --- Main Chronological Bar Loop ---
     for i, bar in enumerate(candles):
         trading_enabled = trade_start_epoch is None or int(bar["epoch_sec"]) >= trade_start_epoch
-        if (i & 255) == 0 and (time.monotonic() - t_start) > MAX_EXEC_SECONDS:
-            raise PineRuntimeError(f"Execution exceeded {MAX_EXEC_SECONDS}s sandbox CPU budget")
+        if (i & 255) == 0 and (time.monotonic() - t_start) > max_exec_seconds:
+            raise PineRuntimeError(f"Execution exceeded {max_exec_seconds:.1f}s sandbox CPU budget for {len(candles)} bars")
 
         o, h, l, c = float(bar["open"]), float(bar["high"]), float(bar["low"]), float(bar["close"])
         v = float(bar.get("volume") or 0.0)
@@ -832,83 +839,127 @@ def execute_pine_on_candles(
                             remaining.append(po)
             pending_orders = remaining
 
-        # Evaluate previously active stop/target orders using the TradingView
-        # OHLC path approximation. When both target and stop are touched, the
-        # inferred path decides which order is encountered first. Trailing
-        # levels are advanced only after checking levels already active.
+        # Evaluate stops, targets, and trailing exits using an explicit
+        # OHLC path approximation. Tick-level history is unavailable, so the
+        # inferred path is selected by which extreme is closer to the open.
         if open_position is not None:
-            sl = open_position.get("stop_price")
-            tp = open_position.get("limit_price")
-            trail_active = bool(open_position.get("trail_active"))
-            trail_stop = open_position.get("trail_stop_price") if trail_active else None
-            active_stop = max(
-                [float(value) for value in (sl, trail_stop) if value is not None],
-                default=None,
-            )
+            static_stop = open_position.get("stop_price")
+            target_price = open_position.get("limit_price")
+            trail_active_at_open = bool(open_position.get("trail_active"))
+            previous_trail_stop = open_position.get("trail_stop_price")
+            activation_price = open_position.get("trail_activation_price")
+            trail_offset_price = open_position.get("trail_offset_price")
             high_first = abs(o - h) < abs(o - l)
 
-            if active_stop is not None and o <= active_stop:
+            def _combined_stop() -> float | None:
+                candidates = [
+                    float(value)
+                    for value in (
+                        open_position.get("stop_price"),
+                        open_position.get("trail_stop_price") if open_position.get("trail_active") else None,
+                    )
+                    if value is not None
+                ]
+                return max(candidates) if candidates else None
+
+            def _update_trailing_stop(best_price: float) -> float:
+                assert open_position is not None
+                prior_best = open_position.get("trail_best_price")
+                best = max(float(prior_best) if prior_best is not None else best_price, best_price)
+                open_position["trail_best_price"] = best
+                offset = float(open_position["trail_offset_price"])
+                candidate = math.floor((best - offset) / tick_size + 1e-10) * tick_size
+                prior_stop = open_position.get("trail_stop_price")
+                next_stop = max(float(prior_stop) if prior_stop is not None else candidate, candidate)
+                open_position["trail_stop_price"] = next_stop
+                open_position["trail_active"] = True
+                return next_stop
+
+            # A gap through an already-active order fills at the open.
+            gap_stop = max(
+                [float(value) for value in (static_stop, previous_trail_stop if trail_active_at_open else None) if value is not None],
+                default=None,
+            )
+            if gap_stop is not None and o <= gap_stop:
                 _fill_exit(
-                    f"{open_position.get('exit_comment', 'Stop Loss')} @ {active_stop:.2f}",
+                    f"{open_position.get('exit_comment', 'Stop Loss')} @ {o:.2f}",
                     bar["timestamp"], bar["timestamp"], bar, i, o,
                 )
-            elif tp is not None and o >= float(tp):
+            elif target_price is not None and o >= float(target_price):
                 _fill_exit(
-                    f"{open_position.get('exit_comment', 'Take Profit')} @ {float(tp):.2f}",
+                    f"{open_position.get('exit_comment', 'Take Profit')} @ {o:.2f}",
                     bar["timestamp"], bar["timestamp"], bar, i, o,
-                )
-            elif high_first and tp is not None and h >= float(tp):
-                _fill_exit(
-                    f"{open_position.get('exit_comment', 'Take Profit')} @ {float(tp):.2f}",
-                    bar["timestamp"], bar["timestamp"], bar, i, max(o, float(tp)),
-                )
-            elif not high_first and active_stop is not None and l <= active_stop:
-                _fill_exit(
-                    f"{open_position.get('exit_comment', 'Stop Loss')} @ {active_stop:.2f}",
-                    bar["timestamp"], bar["timestamp"], bar, i, active_stop,
-                )
-            elif not high_first and tp is not None and h >= float(tp):
-                _fill_exit(
-                    f"{open_position.get('exit_comment', 'Take Profit')} @ {float(tp):.2f}",
-                    bar["timestamp"], bar["timestamp"], bar, i, max(o, float(tp)),
                 )
             elif open_position is not None:
-                activation = open_position.get("trail_activation_price")
-                offset = open_position.get("trail_offset_price")
-                if activation is not None and offset is not None:
-                    currently_active = bool(open_position.get("trail_active"))
-                    activated_this_bar = False
-                    if not currently_active and o >= float(activation):
-                        currently_active = True
-                        activated_this_bar = True
-                        open_position["trail_best_price"] = o
-                    elif not currently_active and h >= float(activation) and high_first:
-                        currently_active = True
-                        activated_this_bar = True
-                        open_position["trail_best_price"] = h
+                activation_reached_at_open = (
+                    not trail_active_at_open
+                    and activation_price is not None
+                    and o >= float(activation_price)
+                )
+                activation_reached_intrabar = (
+                    not trail_active_at_open
+                    and not activation_reached_at_open
+                    and activation_price is not None
+                    and h >= float(activation_price)
+                )
 
-                    if currently_active:
-                        best = max(float(open_position.get("trail_best_price") or o), h)
-                        open_position["trail_best_price"] = best
-                        candidate = math.floor((best - float(offset)) / tick_size + 1e-10) * tick_size
-                        previous = open_position.get("trail_stop_price")
-                        open_position["trail_stop_price"] = max(float(previous or candidate), candidate)
-                        open_position["trail_active"] = True
+                # If the trail was active at the open, or activation is already
+                # beyond the open, process its new high before/after the low
+                # according to the inferred candle path.
+                active_from_open = trail_active_at_open or activation_reached_at_open
+                if active_from_open and activation_reached_at_open:
+                    open_position["trail_active"] = True
+                    open_position["trail_best_price"] = o
+                    _update_trailing_stop(o)
 
-                        # If activation occurred before the bar's low in the
-                        # inferred path, a newly raised trail can also fill now.
-                        if (activated_this_bar or trail_active) and (high_first or o >= float(activation)):
-                            current_trail = float(open_position["trail_stop_price"])
-                            current_static = open_position.get("stop_price")
-                            current_stop = max(
-                                [float(value) for value in (current_static, current_trail) if value is not None],
-                                default=current_trail,
+                if high_first:
+                    if target_price is not None and h >= float(target_price):
+                        _fill_exit(
+                            f"{open_position.get('exit_comment', 'Take Profit')} @ {float(target_price):.2f}",
+                            bar["timestamp"], bar["timestamp"], bar, i, max(o, float(target_price)),
+                        )
+                    elif open_position is not None:
+                        if active_from_open or activation_reached_intrabar:
+                            if activation_reached_intrabar:
+                                open_position["trail_active"] = True
+                                open_position["trail_best_price"] = h
+                                _update_trailing_stop(h)
+                            else:
+                                _update_trailing_stop(h)
+                        stop_after_high = _combined_stop()
+                        if stop_after_high is not None and l <= stop_after_high:
+                            _fill_exit(
+                                f"{open_position.get('exit_comment', 'Trailing Stop' if open_position.get('trail_active') else 'Stop Loss')} @ {stop_after_high:.2f}",
+                                bar["timestamp"], bar["timestamp"], bar, i, stop_after_high,
                             )
-                            if l <= current_stop:
-                                _fill_exit(
-                                    f"{open_position.get('exit_comment', 'Trailing Stop')} @ {current_stop:.2f}",
-                                    bar["timestamp"], bar["timestamp"], bar, i, current_stop,
-                                )
+                        elif stop_after_high is None and static_stop is not None and l <= float(static_stop):
+                            _fill_exit(
+                                f"{open_position.get('exit_comment', 'Stop Loss')} @ {float(static_stop):.2f}",
+                                bar["timestamp"], bar["timestamp"], bar, i, float(static_stop),
+                            )
+                else:
+                    # Low-first path: apply stops already active before the high.
+                    stop_before_high = _combined_stop()
+                    if stop_before_high is not None and l <= stop_before_high:
+                        _fill_exit(
+                            f"{open_position.get('exit_comment', 'Trailing Stop' if trail_active_at_open else 'Stop Loss')} @ {stop_before_high:.2f}",
+                            bar["timestamp"], bar["timestamp"], bar, i, stop_before_high,
+                        )
+                    elif open_position is not None and target_price is not None and h >= float(target_price):
+                        _fill_exit(
+                            f"{open_position.get('exit_comment', 'Take Profit')} @ {float(target_price):.2f}",
+                            bar["timestamp"], bar["timestamp"], bar, i, max(o, float(target_price)),
+                        )
+                    elif open_position is not None:
+                        # A newly reached activation price happens after this
+                        # bar's low; activate and ratchet now for future bars.
+                        if activation_reached_intrabar:
+                            open_position["trail_active"] = True
+                            open_position["trail_best_price"] = h
+                            _update_trailing_stop(h)
+                        elif active_from_open:
+                            _update_trailing_stop(h)
+
 
         # Apply input overrides before executing bar statements
         for inp in compiled.inputs:
@@ -1044,6 +1095,7 @@ def execute_pine_on_candles(
             "lot_size": lot_size,
             "tick_size": tick_size,
             "trailing_stop_model": "OHLC-path approximation; no tick-level data",
+            "execution_time_budget_seconds": round(max_exec_seconds, 2),
         },
         "no_trade_reason": no_trade_reason,
     }
