@@ -279,22 +279,48 @@ def _compute_summary_stats(trades: list[dict[str, Any]]) -> dict[str, Any]:
     net_pnl = sum(t["net_pnl"] or 0.0 for t in completed)
     total_points = sum(t["points"] or 0.0 for t in completed)
 
-    # Equity curve drawdown & streaks
+    # Evaluate realized P&L in exit-time order, not entry-time order.
+    # Trades that close on the same candle are combined for drawdown so the
+    # arbitrary order of simultaneous CE/PE exits cannot distort peak-to-trough risk.
+    def _exit_order_key(trade: dict[str, Any]) -> tuple[int, Any, int, str, float]:
+        exit_epoch = trade.get("exit_epoch")
+        if exit_epoch is not None:
+            primary: tuple[int, Any] = (0, float(exit_epoch))
+        else:
+            primary = (1, str(trade.get("exit_timestamp") or trade.get("entry_timestamp") or ""))
+        return (
+            primary[0],
+            primary[1],
+            int(trade.get("entry_epoch") or 0),
+            str(trade.get("option_type") or ""),
+            float(trade.get("strike_price") or 0.0),
+        )
+
+    chronological_completed = sorted(completed, key=_exit_order_key)
+    realized_by_exit: dict[tuple[int, Any], float] = defaultdict(float)
+    for trade in chronological_completed:
+        exit_epoch = trade.get("exit_epoch")
+        event_key = (
+            (0, float(exit_epoch))
+            if exit_epoch is not None
+            else (1, str(trade.get("exit_timestamp") or trade.get("entry_timestamp") or ""))
+        )
+        realized_by_exit[event_key] += float(trade["net_pnl"] or 0.0)
+
     equity = 0.0
     peak = 0.0
     max_dd = 0.0
+    for event_key in sorted(realized_by_exit):
+        equity += realized_by_exit[event_key]
+        peak = max(peak, equity)
+        max_dd = max(max_dd, peak - equity)
+
     win_streak = 0
     loss_streak = 0
     max_win_streak = 0
     max_loss_streak = 0
-    for t in completed:
-        pnl = float(t["net_pnl"] or 0.0)
-        equity += pnl
-        if equity > peak:
-            peak = equity
-        dd = peak - equity
-        if dd > max_dd:
-            max_dd = dd
+    for trade in chronological_completed:
+        pnl = float(trade["net_pnl"] or 0.0)
         if pnl > 0:
             win_streak += 1
             loss_streak = 0
