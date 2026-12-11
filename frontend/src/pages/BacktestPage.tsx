@@ -521,24 +521,41 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
     }
   };
 
-  const handleExportRangeCsv = async () => {
-    try {
-      const csv = await api.exportBacktestRangeCsv({
-        start_date: rangeStartDate,
-        end_date: rangeEndDate,
-        all_strikes: true,
-        timeframe_mode: timeframeMode,
-      });
-      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `nifty_rsi_backtest_${rangeStartDate}_${rangeEndDate}_${timeframeMode}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e: any) {
-      setError(e.message);
+  const handleExportRangeCsv = () => {
+    if (!rangeResults) return;
+    const columns = [
+      "run_id", "trade_date", "expiry", "timeframe", "trade_number",
+      "instrument_key", "trading_symbol", "option_type", "strike_price", "quantity",
+      "entry_signal_timestamp", "entry_signal_price", "entry_fill_timestamp", "entry_fill_price", "entry_rsi",
+      "exit_signal_timestamp", "exit_signal_price", "exit_fill_timestamp", "exit_fill_price", "exit_rsi",
+      "points", "gross_pnl", "charges", "net_pnl", "unresolved", "unfilled_entry",
+      "entry_explanation", "exit_explanation",
+    ];
+    const rows: unknown[][] = [columns];
+    for (const day of rangeResults.daily_results || []) {
+      for (const timeframe of day.ordered_timeframes || []) {
+        const section = day.sections?.[timeframe];
+        for (const trade of section?.trades || []) {
+          rows.push([
+            day.run_id, day.trade_date, day.expiry, timeframe, trade.trade_number,
+            trade.instrument_key, trade.trading_symbol, trade.option_type, trade.strike_price, trade.quantity,
+            trade.entry_signal_timestamp, trade.entry_signal_price, trade.entry_timestamp, trade.entry_price, trade.entry_rsi,
+            trade.exit_signal_timestamp, trade.exit_signal_price, trade.exit_timestamp, trade.exit_price, trade.exit_rsi,
+            trade.points, trade.gross_pnl, trade.charges, trade.net_pnl, trade.unresolved, trade.unfilled_entry,
+            trade.entry_explanation, trade.exit_explanation,
+          ]);
+        }
+      }
     }
+    const escapeCsv = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+    const csv = rows.map((row) => row.map(escapeCsv).join(",")).join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `nifty_rsi_backtest_${rangeResults.start_date}_${rangeResults.end_date}_${timeframeMode}.csv`;
+    anchor.click();
+    URL.revokeObjectURL(url);
   };
 
   const loadRangeDayCharts = async (day: any) => {
