@@ -844,7 +844,9 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
               </button>
               <div className="flex flex-wrap gap-3 text-xs font-mono">
                 {Object.entries(rangeResults.summary || {}).map(([tf, stats]: [string, any]) => (
-                <span key={tf} className="rounded bg-slate-100 px-2 py-1 dark:bg-slate-800">{tf}: {stats.trades} closed · {stats.unresolved_trades || 0} unresolved · ₹{Number(stats.net_pnl).toFixed(2)}</span>
+                <span key={tf} className="rounded bg-slate-100 px-2 py-1 dark:bg-slate-800">
+                  {tf}: {stats.trades} closed · {stats.win_rate.toFixed(1)}% win · PF {stats.profit_factor == null ? "—" : stats.profit_factor.toFixed(2)} · Max DD ₹{Number(stats.max_drawdown).toFixed(2)} · {stats.unresolved_trades || 0} unresolved · Net ₹{Number(stats.net_pnl).toFixed(2)}
+                </span>
                 ))}
               </div>
             </div>
@@ -876,14 +878,16 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
                     <div className="mt-2 overflow-x-auto">
                       <table className="min-w-full text-left text-[11px]">
                         <thead><tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700">
-                          <th className="p-2">#</th><th className="p-2">Leg</th><th className="p-2">Entry fill</th><th className="p-2">Entry price</th><th className="p-2">Exit fill</th><th className="p-2">Exit price</th><th className="p-2">Quantity</th><th className="p-2">Net P&amp;L</th><th className="p-2">Status</th>
+                          <th className="p-2">#</th><th className="p-2">Leg</th><th className="p-2">Entry signal</th><th className="p-2">Entry fill</th><th className="p-2">Entry price</th><th className="p-2">Exit signal</th><th className="p-2">Exit fill</th><th className="p-2">Exit price</th><th className="p-2">Quantity</th><th className="p-2">Net P&amp;L</th><th className="p-2">Status</th>
                         </tr></thead>
                         <tbody>{section.trades.map((trade: any, index: number) => (
                           <tr key={`${tf}-${trade.trade_number ?? index}-${trade.instrument_key}`} className="border-b border-slate-100 dark:border-slate-800">
                             <td className="p-2">{trade.trade_number ?? index + 1}</td>
                             <td className="p-2">{trade.strike_price} {trade.option_type}</td>
+                            <td className="p-2 font-mono">{trade.entry_signal_timestamp || "—"}</td>
                             <td className="p-2 font-mono">{trade.entry_timestamp || "Unfilled"}</td>
                             <td className="p-2">{trade.entry_price == null ? "—" : Number(trade.entry_price).toFixed(2)}</td>
+                            <td className="p-2 font-mono">{trade.exit_signal_timestamp || "—"}</td>
                             <td className="p-2 font-mono">{trade.exit_timestamp || "—"}</td>
                             <td className="p-2">{trade.exit_price == null ? "—" : Number(trade.exit_price).toFixed(2)}</td>
                             <td className="p-2">{trade.quantity}</td>
