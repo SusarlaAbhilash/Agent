@@ -15,9 +15,9 @@ A full-stack algorithmic trading, historical 1m-to-5m aggregation, backtesting, 
 - **Scope**: NIFTY 50 CE & PE options buying only. Futures, equity cash, stock options, and short selling are strictly excluded.
 - **Indicator**: `RSI(14)` using **Wilder's RMA** on candle closing prices, computed independently for NIFTY spot, selected CE, and selected PE, and independently for `1m` and generated `5m` candles.
 - **Entry Condition**:
-  1. `prev_rsi <= 30`
-  2. `curr_rsi > 30`
-  3. Current confirmed candle is green (`Close > Open`)
+  1. CE RSI crosses from `prev_rsi <= 30` to `curr_rsi > 30`.
+  2. NIFTY spot RSI on the same confirmed timestamp also crosses from `prev_rsi <= 30` to `curr_rsi > 30`.
+  3. Current CE candle is green (`Close > Open`).
   4. PE RSI on the exact same confirmed candle timestamp is `<= 60` (missing/stale/unavailable or `> 60` blocks CE entry). PE never generates trades.
 - **Exit Condition**:
   - Own option RSI meets `prev_rsi < 60` and `curr_rsi >= 60` on the confirmed candle. Opposite option RSI never blocks an exit.
