@@ -91,7 +91,7 @@ The **NIFTY RSI Options Trading Platform** is a deterministic, full-stack algori
 - **Exit Condition** (own option only; opposite option RSI never blocks an exit):
   - `prev_rsi < 60.0` and `curr_rsi >= 60.0` -> exit on that confirmed candle.
 - **Price Model**:
-  - **Backtest**: Entry and exit occur at the qualifying signal candle's `close`. Open trades without an exit signal by the end of available data are marked `unresolved = True` with `"No valid exit occurred before the end of available data"`.
+  - **Backtest**: Signals are confirmed at candle close and executed at the next available candle's `open`, avoiding same-close look-ahead. A final-candle signal without a following bar is explicitly marked unfilled; open positions without an exit fill remain unresolved. Signal timestamps/prices and execution timestamps/prices are stored separately.
   - **Live/Paper**: Signals trigger order submission immediately after candle confirmation; actual broker fill price (`fill_price`), timestamps (`submitted_at`, `broker_ack_at`, `executed_at`), and charges are stored separately from `signal_candle_timestamp` and `signal_candle_close`.
 - **Both-Timeframe Ordering**: Selecting `both` always renders **Section A: One-Minute Backtest** first and **Section B: Five-Minute Backtest** (using auto-generated 5m candles) second, with completely independent RSI, signals, trades, and summary metrics.
 - **No-Trade Reporting**: Strikes with 0 trades display `"No trade generated for this strike on this date."` with the exact determinable reason (e.g., `"RSI never crossed above 30"`, `"Opposite-option RSI was above 60"`, `"Historical instrument mapping was not verified"`).
