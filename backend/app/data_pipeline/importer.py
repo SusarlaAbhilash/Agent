@@ -186,6 +186,42 @@ def _upsert_ignore(db: Session, model: Any, rows: list[dict[str, Any]], conflict
     return inserted_est
 
 
+def _upsert_update(db: Session, model: Any, rows: list[dict[str, Any]], conflict_cols: list[str]) -> int:
+    """Insert metadata rows or refresh all supplied non-key columns on conflict."""
+    if not rows:
+        return 0
+    dialect = db.bind.dialect.name if db.bind is not None else "sqlite"
+    num_cols = max(1, len(rows[0]))
+    if dialect == "postgresql":
+        batch_size = 2000
+    else:
+        parameter_limit = 999
+        try:
+            raw_connection = db.connection().connection.driver_connection
+            parameter_limit = int(raw_connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+        except (AttributeError, TypeError, ValueError, sqlite3.Error):
+            pass
+        safe_parameters = max(100, parameter_limit - 100)
+        batch_size = max(1, min(5000, safe_parameters // num_cols))
+
+    changed = 0
+    update_columns = [column for column in rows[0] if column not in conflict_cols and column != "id"]
+    for offset in range(0, len(rows), batch_size):
+        chunk = rows[offset : offset + batch_size]
+        if dialect == "postgresql":
+            insert_stmt = pg_insert(model).values(chunk)
+        else:
+            insert_stmt = sqlite_insert(model).values(chunk)
+        update_values = {column: getattr(insert_stmt.excluded, column) for column in update_columns}
+        stmt = insert_stmt.on_conflict_do_update(
+            index_elements=conflict_cols,
+            set_=update_values,
+        )
+        result = db.execute(stmt)
+        changed += max(0, result.rowcount or 0)
+    return changed
+
+
 def import_manifest_and_mapping(
     db: Session,
     manifest_path: str | Path | None = None,
@@ -225,12 +261,12 @@ def import_manifest_and_mapping(
                     "verified": str(rec.get("status", "ok")).lower() == "ok",
                 }
             )
-        counts["instruments"] = _upsert_ignore(db, Instrument, inst_rows, ["instrument_key"])
+        counts["instruments"] = _upsert_update(db, Instrument, inst_rows, ["instrument_key"])
         exp_rows = [
             {"expiry_date": e, "expiry_type": et, "underlying": UNDERLYING_SYMBOL, "source": "manifest", "verified": True}
             for e, et in sorted(exp_set.items())
         ]
-        counts["expiries"] = _upsert_ignore(db, HistoricalExpiry, exp_rows, ["expiry_date"])
+        counts["expiries"] = _upsert_update(db, HistoricalExpiry, exp_rows, ["expiry_date"])
 
     if atm_mapping_path and Path(atm_mapping_path).exists():
         df_m = pd.read_csv(atm_mapping_path)
@@ -254,7 +290,7 @@ def import_manifest_and_mapping(
                     "status": str(rec.get("status", "ok")),
                 }
             )
-        counts["atm_mappings"] = _upsert_ignore(
+        counts["atm_mappings"] = _upsert_update(
             db, DailyAtmMapping, map_rows, ["trade_date", "expiry", "expiry_role"]
         )
     db.commit()
