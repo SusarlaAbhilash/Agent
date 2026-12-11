@@ -182,6 +182,22 @@ def test_import_backtest_both_no_lookahead_and_api(tmp_path: Path):
         assert resp.status_code == 200
         assert resp.json()["ordered_timeframes"] == ["1m", "5m"]
 
+        range_resp = client.post(
+            "/api/backtest/run-range",
+            json={
+                "start_date": "2025-11-26",
+                "end_date": "2025-11-26",
+                "all_strikes": True,
+                "timeframe_mode": "1m",
+            },
+        )
+        assert range_resp.status_code == 200
+        range_payload = range_resp.json()
+        assert range_payload["requested_trading_days"] == 1
+        assert range_payload["completed_trading_days"] == 1
+        assert range_payload["daily_results"][0]["trade_date"] == "2025-11-26"
+        assert range_payload["summary"]["1m"]["trades"] >= 2
+
         csv_resp = client.post(
             "/api/backtest/export-csv",
             json={
