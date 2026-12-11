@@ -9,7 +9,7 @@ The Historical Data page supports appending new Upstox NIFTY 1-minute candles to
 3. Select whether timestamps represent candle-start or candle-end time. Upstox candle timestamps should be checked against the export used; do not assume the convention.
 4. Select one or more NIFTY spot and/or NIFTY CE/PE candle files.
 5. Follow the import job in **Import & Aggregation Jobs** and review the validation report.
-6. Open **Backtest**. Its available-date selector is populated from imported NIFTY spot dates in the database, so newly imported sessions become selectable after the job completes.
+6. Open **Backtest**. Its built-in RSI date selector uses imported NIFTY spot sessions because that strategy requires spot RSI confirmation. The **Custom Pine Script Backtester** can also select option-only dates, so a single CE/PE script can be tested even when spot candles were not uploaded for that session.
 
 ## Accepted formats and required identity
 
