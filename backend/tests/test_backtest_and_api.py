@@ -395,3 +395,61 @@ def test_exit_signal_on_entry_fill_candle_is_scheduled_for_following_open():
     assert trade["exit_price"] == 125.0
     assert annotated[1]["marker"] == "ENTRY"
     assert annotated[2]["marker"] == "EXIT"
+
+def test_no_trade_reasons_name_the_selected_leg_and_opposite_filter():
+    start = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+
+    for option_type, opposite_type in (("CE", "PE"), ("PE", "CE")):
+        instrument = Instrument(
+            instrument_key=f"NSE_FO|{option_type}|02-12-2025",
+            trading_symbol=f"NIFTY 25800 {option_type} 02 DEC 25",
+            instrument_type=option_type,
+            option_type=option_type,
+            strike_price=25800.0,
+            expiry="2025-12-02",
+            lot_size=65,
+            verified=True,
+        )
+        ts = start
+        candle = {
+            "timestamp": ts.isoformat(),
+            "epoch_sec": int(ts.timestamp()),
+            "trading_date": "2025-11-26",
+            "open": 100.0,
+            "high": 106.0,
+            "low": 99.0,
+            "close": 105.0,
+            "volume": 1000.0,
+            "rsi": 35.0,
+            "prev_rsi": 25.0,
+            "is_complete": True,
+        }
+        nifty_recovered = {candle["epoch_sec"]: (25.0, 35.0)}
+        _, _, missing_opposite_reason = _run_single_leg_backtest(
+            candles=[candle],
+            opp_rsi_by_epoch={},
+            nifty_rsi_by_epoch=nifty_recovered,
+            instrument=instrument,
+            trade_date="2025-11-26",
+            timeframe="1m",
+            quantity=65,
+            charges_per_trade=40.0,
+            allow_incomplete_5m=False,
+        )
+        assert missing_opposite_reason == f"Required {opposite_type} filter RSI was unavailable"
+
+        nifty_not_recovered = {candle["epoch_sec"]: (35.0, 40.0)}
+        _, _, nifty_reason = _run_single_leg_backtest(
+            candles=[candle],
+            opp_rsi_by_epoch={candle["epoch_sec"]: 50.0},
+            nifty_rsi_by_epoch=nifty_not_recovered,
+            instrument=instrument,
+            trade_date="2025-11-26",
+            timeframe="1m",
+            quantity=65,
+            charges_per_trade=40.0,
+            allow_incomplete_5m=False,
+        )
+        assert nifty_reason == (
+            f"NIFTY spot RSI did not recover above 30 on the same {option_type} signal timestamp"
+        )
