@@ -7,7 +7,7 @@ import threading
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -89,26 +89,27 @@ class ImportLocalRequest(BaseModel):
 
 
 class BacktestRequest(BaseModel):
-    trade_date: str
-    expiry: str
+    trade_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    expiry: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     ce_strikes: list[float] = Field(default_factory=list)
     pe_strikes: list[float] = Field(default_factory=list)
     all_strikes: bool = False
-    timeframe_mode: str = "both"  # 1m | 5m | both
-    lots: int = 1
-    charges_per_order: float = 20.0
+    timeframe_mode: Literal["1m", "5m", "both"] = "both"
+    lots: int = Field(default=1, ge=1)
+    charges_per_order: float = Field(default=20.0, ge=0.0)
     allow_incomplete_5m: bool = False
 
+
 class BacktestRangeRequest(BaseModel):
-    start_date: str
-    end_date: str
-    expiry: str | None = None
+    start_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    expiry: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     ce_strikes: list[float] = Field(default_factory=list)
     pe_strikes: list[float] = Field(default_factory=list)
     all_strikes: bool = True
-    timeframe_mode: str = "both"
-    lots: int = 1
-    charges_per_order: float = 20.0
+    timeframe_mode: Literal["1m", "5m", "both"] = "both"
+    lots: int = Field(default=1, ge=1)
+    charges_per_order: float = Field(default=20.0, ge=0.0)
     allow_incomplete_5m: bool = False
 
 
