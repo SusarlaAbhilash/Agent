@@ -681,32 +681,30 @@ def run_backtest(
                     }
                 )
 
+        # PE is a confirmation/filter series only. It is displayed for RSI
+        # verification and gates CE entries, but must never create PE trades.
         for strike, (inst, candles, ov) in pe_data.items():
             if inst is None:
-                no_trade_reports.append(
-                    {
-                        "option_type": "PE",
-                        "strike_price": strike,
-                        "expiry": expiry,
-                        "trade_date": trade_date,
-                        "message": "No trade generated for this strike on this date.",
-                        "reason": "Historical instrument mapping was not verified",
-                    }
-                )
+                pe_charts[str(int(strike))] = {
+                    "instrument_key": "",
+                    "trading_symbol": "",
+                    "strike_price": strike,
+                    "expiry": expiry,
+                    "option_type": "PE",
+                    "lot_size": None,
+                    "candles": [],
+                    "overlays": {},
+                    "no_trade_reason": "PE is a filter only; no PE contract data was available",
+                }
+                no_trade_reports.append({
+                    "option_type": "PE",
+                    "strike_price": strike,
+                    "expiry": expiry,
+                    "trade_date": trade_date,
+                    "message": "PE is used only as an entry filter. PE trades are disabled.",
+                    "reason": "No PE contract data was available for the selected expiry",
+                })
                 continue
-            opp_map = _get_opp_map("PE", strike)
-            qty = (inst.lot_size or 75) * lots
-            leg_trades, annotated, reason = _run_single_leg_backtest(
-                candles=candles,
-                opp_rsi_by_epoch=opp_map,
-                instrument=inst,
-                trade_date=trade_date,
-                timeframe=tf,
-                quantity=qty,
-                charges_per_trade=charges_per_order * 2.0,
-                allow_incomplete_5m=allow_incomplete_5m,
-            )
-            tf_trades.extend(leg_trades)
             pe_charts[str(int(strike))] = {
                 "instrument_key": inst.instrument_key,
                 "trading_symbol": inst.trading_symbol,
@@ -714,23 +712,10 @@ def run_backtest(
                 "expiry": expiry,
                 "option_type": "PE",
                 "lot_size": inst.lot_size,
-                "candles": annotated,
+                "candles": candles,
                 "overlays": ov,
-                "no_trade_reason": reason,
+                "no_trade_reason": "PE is a confirmation/filter chart only. The strategy never opens PE positions.",
             }
-            if not leg_trades:
-                no_trade_reports.append(
-                    {
-                        "option_type": "PE",
-                        "strike_price": strike,
-                        "instrument_key": inst.instrument_key,
-                        "trading_symbol": inst.trading_symbol,
-                        "expiry": expiry,
-                        "trade_date": trade_date,
-                        "message": "No trade generated for this strike on this date.",
-                        "reason": reason,
-                    }
-                )
 
         tf_trades.sort(key=lambda t: (t["entry_epoch"], t["option_type"], t["strike_price"]))
         for idx, t in enumerate(tf_trades, start=1):
