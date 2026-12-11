@@ -40,7 +40,7 @@ def test_manifest_refreshes_existing_lot_size_expiry_and_daily_mapping(tmp_path)
             lot_size=75,
             exchange_token="12345",
             source_api="old_import",
-            is_active=False,
+            is_active=True,
             verified=False,
         ))
         db.add(HistoricalExpiry(
@@ -87,6 +87,7 @@ def test_manifest_refreshes_existing_lot_size_expiry_and_daily_mapping(tmp_path)
         assert instrument is not None and instrument.lot_size == 65
         assert instrument.source_api == "expired_historical_candle"
         assert instrument.verified is True
+        assert instrument.is_active is True
         assert expiry is not None and expiry.expiry_type == "weekly"
         assert expiry.source == "manifest" and expiry.verified is True
         assert daily is not None and daily.status == "ok"
