@@ -211,3 +211,50 @@ def test_live_engine_can_enter_both_ce_and_pe_when_spot_and_opposite_filters_pas
         assert all(order.status == "FILLED" for order in orders)
         positions = db.scalars(select(OpenPosition)).all()
         assert {position.option_type for position in positions} == {"CE", "PE"}
+
+def test_daily_capital_limit_counts_closed_trades():
+    Session = _setup_db()
+    engine = ExecutionEngine(broker=PaperBrokerAdapter())
+    today = datetime.now(IST).date().isoformat()
+
+    with Session() as db:
+        cfg = db.scalar(select(StrategyConfiguration).where(StrategyConfiguration.name == "default"))
+        assert cfg is not None
+        cfg.max_daily_capital = 20_000.0
+        db.add(
+            ClosedTrade(
+                trade_id="CLOSED-TODAY-001",
+                mode="PAPER",
+                instrument_key="CE_CLOSED",
+                trading_symbol="NIFTY 25800 CE",
+                option_type="CE",
+                strike_price=25800.0,
+                expiry="2026-12-17",
+                timeframe="1m",
+                quantity=75,
+                entry_timestamp=f"{today}T09:30:00+05:30",
+                exit_timestamp=f"{today}T09:45:00+05:30",
+                entry_price=140.0,
+                exit_price=145.0,
+                entry_rsi=35.0,
+                exit_rsi=60.0,
+                gross_pnl=375.0,
+                charges=40.0,
+                net_pnl=335.0,
+                exit_reason="Test close",
+            )
+        )
+        db.commit()
+
+        allowed, reason = engine.validate_entry_risk(
+            db,
+            cfg,
+            instrument_key="CE_NEW",
+            option_type="CE",
+            expiry="2026-12-17",
+            quantity=75,
+            reference_price=140.0,
+        )
+
+        assert allowed is False
+        assert reason.startswith("Daily capital limit")
