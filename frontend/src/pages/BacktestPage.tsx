@@ -512,6 +512,30 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
     }
   };
 
+  const loadRangeDayCharts = async (day: any) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const full = await api.runBacktest({
+        trade_date: day.trade_date,
+        expiry: day.expiry,
+        ce_strikes: [],
+        pe_strikes: [],
+        all_strikes: true,
+        timeframe_mode: timeframeMode,
+      });
+      setTradeDate(day.trade_date);
+      setExpiry(day.expiry);
+      setAllStrikes(true);
+      setResult(full);
+      setRangeResults(null);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleExportCsv = async () => {
     try {
       const csv = await api.exportBacktestCsv({
@@ -780,14 +804,46 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
               <ul className="mt-2 space-y-1">{rangeResults.skipped_dates.map((item: any) => <li key={item.trade_date}>{item.trade_date}: {item.reason}</li>)}</ul>
             </details>
           )}
-          {rangeResults.daily_results.map((day: BacktestResponse) => (
+          {rangeResults.daily_results.map((day: any) => (
             <div key={day.trade_date} className="space-y-3 border-t border-slate-200 pt-3 dark:border-slate-800">
-              <h3 className="text-sm font-bold">{day.trade_date} · Expiry {day.expiry}</h3>
-              {day.ordered_timeframes.map((tf) => {
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold">{day.trade_date} · Expiry {day.expiry}</h3>
+                  <p className="text-[11px] text-slate-500">{day.ordered_timeframes.join(" / ")} · compact trade report</p>
+                </div>
+                <button onClick={() => loadRangeDayCharts(day)} disabled={loading}
+                  className="rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">
+                  Load charts for this day
+                </button>
+              </div>
+              {day.ordered_timeframes.map((tf: string) => {
                 const section = day.sections[tf];
-                return section ? <SectionView key={`${day.trade_date}-${tf}`} section={section}
-                  label={tf === "1m" ? "One-Minute Backtest" : "Five-Minute Backtest"}
-                  theme={theme} syncCharts={syncCharts} toggles={toggles} onChangeToggles={persistToggles} /> : null;
+                if (!section) return null;
+                return (
+                  <details key={tf} className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                    <summary className="cursor-pointer text-xs font-semibold">{tf} · {section.summary.total_trades} trades · Net ₹{Number(section.summary.net_pnl).toFixed(2)}</summary>
+                    <div className="mt-2 overflow-x-auto">
+                      <table className="min-w-full text-left text-[11px]">
+                        <thead><tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700">
+                          <th className="p-2">#</th><th className="p-2">Leg</th><th className="p-2">Entry fill</th><th className="p-2">Entry price</th><th className="p-2">Exit fill</th><th className="p-2">Exit price</th><th className="p-2">Quantity</th><th className="p-2">Net P&amp;L</th><th className="p-2">Status</th>
+                        </tr></thead>
+                        <tbody>{section.trades.map((trade: any, index: number) => (
+                          <tr key={`${tf}-${trade.trade_number ?? index}-${trade.instrument_key}`} className="border-b border-slate-100 dark:border-slate-800">
+                            <td className="p-2">{trade.trade_number ?? index + 1}</td>
+                            <td className="p-2">{trade.strike_price} {trade.option_type}</td>
+                            <td className="p-2 font-mono">{trade.entry_timestamp || "Unfilled"}</td>
+                            <td className="p-2">{trade.entry_price == null ? "—" : Number(trade.entry_price).toFixed(2)}</td>
+                            <td className="p-2 font-mono">{trade.exit_timestamp || "—"}</td>
+                            <td className="p-2">{trade.exit_price == null ? "—" : Number(trade.exit_price).toFixed(2)}</td>
+                            <td className="p-2">{trade.quantity}</td>
+                            <td className="p-2">{trade.net_pnl == null ? "—" : `₹${Number(trade.net_pnl).toFixed(2)}`}</td>
+                            <td className="p-2">{trade.unresolved ? "UNRESOLVED" : "CLOSED"}</td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    </div>
+                  </details>
+                );
               })}
             </div>
           ))}
