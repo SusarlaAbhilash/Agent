@@ -319,6 +319,7 @@ def _compute_summary_stats(trades: list[dict[str, Any]]) -> dict[str, Any]:
 def _run_single_leg_backtest(
     candles: list[dict[str, Any]],
     opp_rsi_by_epoch: dict[int, float | None],
+    nifty_rsi_by_epoch: dict[int, tuple[float | None, float | None]],
     instrument: Instrument,
     trade_date: str,
     timeframe: str,
@@ -403,6 +404,7 @@ def _run_single_leg_backtest(
             marker = "ENTRY"
             execution_note = "Entry filled at next candle open"
 
+        nifty_prev_rsi, nifty_curr_rsi = nifty_rsi_by_epoch.get(epoch, (None, None))
         entry_eval = evaluate_entry(
             prev_rsi=candle.get("prev_rsi"),
             curr_rsi=candle.get("rsi"),
@@ -410,6 +412,8 @@ def _run_single_leg_backtest(
             candle_close=float(candle["close"]),
             opposite_rsi=opp_rsi,
             is_candle_complete=complete,
+            nifty_prev_rsi=nifty_prev_rsi,
+            nifty_curr_rsi=nifty_curr_rsi,
         )
         exit_eval = evaluate_exit(
             prev_rsi=candle.get("prev_rsi"),
@@ -587,6 +591,11 @@ def run_backtest(
             else:
                 pe_data[strike] = (None, [], {})
 
+        nifty_rsi_by_epoch = {
+            int(c["epoch_sec"]): (c.get("prev_rsi"), c.get("rsi"))
+            for c in nifty_candles
+        }
+
         tf_trades: list[dict[str, Any]] = []
         no_trade_reports: list[dict[str, Any]] = []
         ce_charts: dict[str, Any] = {}
@@ -648,6 +657,7 @@ def run_backtest(
             leg_trades, annotated, reason = _run_single_leg_backtest(
                 candles=candles,
                 opp_rsi_by_epoch=opp_map,
+                nifty_rsi_by_epoch=nifty_rsi_by_epoch,
                 instrument=inst,
                 trade_date=trade_date,
                 timeframe=tf,
