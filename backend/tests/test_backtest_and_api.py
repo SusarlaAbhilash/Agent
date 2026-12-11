@@ -1,0 +1,193 @@
+"""Backtest Engine, No-Look-Ahead, Futures Exclusion, and API Integration Tests (Section 23)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from app.backtest.engine import run_backtest
+from app.config import IST
+from app.data_pipeline.importer import import_1m_dataset
+from app.db.base import Base
+from app.db.models import HistoricalCandle
+from app.db.session import get_db
+from app.main import app
+
+
+def _build_deterministic_csvs(tmp_path: Path):
+    # Create 1 day of 1m candles (100 minutes from 09:15) for NIFTY, CE, PE, plus a FUT row to test exclusion
+    start = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+    spot_rows = ["timestamp,open,high,low,close,volume,oi,instrument_key"]
+    opt_rows = ["timestamp,open,high,low,close,volume,oi,strike_price,option_type,expiry,trading_symbol,instrument_key,lot_size,weekly"]
+
+    # Construct CE closes: drop for 18 bars (RSI < 30), then bounce on bar 19 (green, RSI crosses > 30),
+    # then rally strongly so RSI crosses >= 60 around bar 32!
+    ce_closes = (
+        [200.0 - i * 2.5 for i in range(18)]  # 200 -> 157.5
+        + [163.0, 168.0, 173.0, 178.0, 184.0, 190.0, 196.0, 203.0, 210.0, 218.0, 226.0, 235.0]
+        + [234.0 - (i % 3) for i in range(70)]
+    )
+    # PE closes steady around 150 -> RSI stays ~50 (<= 60)
+    pe_closes = [150.0 + (0.5 if i % 2 == 0 else -0.4) for i in range(100)]
+
+    for i in range(100):
+        ts = (start + timedelta(minutes=i)).isoformat()
+        spot_c = 25800.0 + i * 0.5
+        spot_rows.append(f"{ts},{spot_c - 1},{spot_c + 2},{spot_c - 2},{spot_c},0,0,NSE_INDEX|Nifty 50")
+
+        ce_c = ce_closes[i]
+        ce_o = ce_c - 2.0 if i >= 18 else ce_c + 1.0  # green from bar 18 onward
+        ce_h = max(ce_o, ce_c) + 1.0
+        ce_l = min(ce_o, ce_c) - 1.0
+        opt_rows.append(
+            f"{ts},{ce_o},{ce_h},{ce_l},{ce_c},1000,{50000 + i * 100},25800.0,CE,2025-12-02,NIFTY 25800 CE 02 DEC 25,NSE_FO|46701|02-12-2025,75,True"
+        )
+
+        pe_c = pe_closes[i]
+        pe_o = pe_c - 0.3
+        opt_rows.append(
+            f"{ts},{pe_o},{pe_c + 1},{pe_o - 1},{pe_c},900,{40000 + i * 50},25800.0,PE,2025-12-02,NIFTY 25800 PE 02 DEC 25,NSE_FO|46702|02-12-2025,75,True"
+        )
+
+    # Inject a NIFTY FUT row that MUST be rejected
+    opt_rows.append(
+        f"{start.isoformat()},26000,26010,25990,26005,5000,100000,,FUT,2025-12-30,NIFTY FUT 30 DEC 25,NSE_FO|49543|30-12-2025,75,False"
+    )
+
+    spot_file = tmp_path / "spot_1m.csv"
+    opt_file = tmp_path / "options_1m.csv"
+    spot_file.write_text("\n".join(spot_rows), encoding="utf-8")
+    opt_file.write_text("\n".join(opt_rows), encoding="utf-8")
+    return spot_file, opt_file
+
+
+def test_import_backtest_both_no_lookahead_and_api(tmp_path: Path):
+    db_path = tmp_path / "test.db"
+    eng = create_engine(f"sqlite:///{db_path.as_posix()}", future=True, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+
+    spot_file, opt_file = _build_deterministic_csvs(tmp_path)
+
+    with Session() as db:
+        res = import_1m_dataset(db, file_paths=[spot_file, opt_file], auto_aggregate_5m=True)
+        assert res["status"] == "COMPLETED"
+        assert res["records_rejected"] == 1  # NIFTY FUT rejected
+        assert res["validation_report"]["aggregation_status"] == "PASS"
+        assert res["validation_report"]["rsi_validation_status"] == "PASS"
+
+        bt = run_backtest(
+            db=db,
+            trade_date="2025-11-26",
+            expiry="2025-12-02",
+            ce_strikes=[25800.0],
+            pe_strikes=[25800.0],
+            timeframe_mode="both",
+        )
+        assert bt["ordered_timeframes"] == ["1m", "5m"]
+        sec_1m = bt["sections"]["1m"]
+        sec_5m = bt["sections"]["5m"]
+
+        # CE should have generated at least 1 trade on 1m
+        assert len(sec_1m["trades"]) >= 1
+        t0 = sec_1m["trades"][0]
+        assert t0["option_type"] == "CE"
+        assert t0["entry_rsi"] > 30.0
+        assert t0["exit_rsi"] >= 60.0
+
+        # Manual verification candle at entry timestamp MUST match trade entry price & RSI
+        ce_candles_1m = sec_1m["ce_charts"]["25800"]["candles"]
+        entry_candle = next(c for c in ce_candles_1m if c["timestamp"] == t0["entry_timestamp"])
+        assert entry_candle["close"] == t0["entry_price"]
+        assert entry_candle["rsi"] == t0["entry_rsi"]
+        assert entry_candle["marker"] == "ENTRY"
+        assert entry_candle["entry_allowed"] is True
+
+        # PE produced no trade -> explicit no-trade message present
+        assert any(r["option_type"] == "PE" for r in sec_1m["no_trade_reports"])
+
+        # 5m section derived purely from 1m data
+        assert len(sec_5m["nifty_chart"]["candles"]) == 20  # 100 mins = 20 complete 5m bars
+
+        # Unverified expiry returns no-trade explanation rather than fabricating
+        bt_bad_exp = run_backtest(
+            db=db,
+            trade_date="2025-11-26",
+            expiry="2025-12-30",
+            ce_strikes=[25800.0],
+            pe_strikes=[],
+            timeframe_mode="1m",
+        )
+        assert bt_bad_exp["sections"]["1m"]["no_trade_reports"][0]["reason"] == "Historical instrument mapping was not verified"
+
+        # No-look-ahead test: add a future trading date (2025-11-27) and confirm 2025-11-26 trades are bit-for-bit identical
+        db.add(
+            HistoricalCandle(
+                instrument_key="NSE_FO|46701|02-12-2025",
+                trading_symbol="NIFTY 25800 CE 02 DEC 25",
+                instrument_type="CE",
+                strike_price=25800.0,
+                option_type="CE",
+                expiry="2025-12-02",
+                trading_date="2025-11-27",
+                timestamp="2025-11-27T09:15:00+05:30",
+                epoch_sec=1764215100,
+                open=999.0,
+                high=999.0,
+                low=999.0,
+                close=999.0,
+                volume=100.0,
+                oi=100.0,
+                lot_size=75,
+                source_version="future_test",
+            )
+        )
+        db.commit()
+        bt_after_future = run_backtest(
+            db=db,
+            trade_date="2025-11-26",
+            expiry="2025-12-02",
+            ce_strikes=[25800.0],
+            pe_strikes=[25800.0],
+            timeframe_mode="1m",
+        )
+        assert bt_after_future["sections"]["1m"]["trades"] == sec_1m["trades"]
+
+    # FastAPI endpoint integration check
+    def _override_db():
+        with Session() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        client = TestClient(app)
+        resp = client.post(
+            "/api/backtest/run",
+            json={
+                "trade_date": "2025-11-26",
+                "expiry": "2025-12-02",
+                "ce_strikes": [25800.0],
+                "pe_strikes": [25800.0],
+                "timeframe_mode": "both",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["ordered_timeframes"] == ["1m", "5m"]
+
+        csv_resp = client.post(
+            "/api/backtest/export-csv",
+            json={
+                "trade_date": "2025-11-26",
+                "expiry": "2025-12-02",
+                "ce_strikes": [25800.0],
+                "pe_strikes": [25800.0],
+                "timeframe_mode": "1m",
+            },
+        )
+        assert csv_resp.status_code == 200
+        assert "NIFTY 25800 CE" in csv_resp.text
+    finally:
+        app.dependency_overrides.clear()

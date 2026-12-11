@@ -1,0 +1,150 @@
+"""Broker Execution, Strike Selector, Reconciliation, and Live Signal Engine Tests (Section 23)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from app.brokers.paper import PaperBrokerAdapter
+from app.config import IST, STRATEGY_VERSION
+from app.db.base import Base
+from app.db.models import ClosedTrade, OpenPosition, Order, Signal, StrategyConfiguration
+from app.live.execution_engine import ExecutionEngine
+from app.live.signal_engine import LiveSignalEngine
+from app.live.strike_selector import SelectedContract, select_best_contract
+
+
+def _setup_db():
+    eng = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+    with Session() as db:
+        db.add(StrategyConfiguration(name="default", strategy_version=STRATEGY_VERSION))
+        db.commit()
+    return Session
+
+
+def test_strike_selector_rules():
+    candidates = [
+        {"instrument_key": "CE_1", "trading_symbol": "NIFTY 25800 CE", "strike_price": 25800, "option_type": "CE", "expiry": "2025-12-02", "lot_size": 75, "ltp": 122.0},
+        {"instrument_key": "CE_2", "trading_symbol": "NIFTY 25750 CE", "strike_price": 25750, "option_type": "CE", "expiry": "2025-12-02", "lot_size": 75, "ltp": 141.0},
+        {"instrument_key": "CE_3", "trading_symbol": "NIFTY 25700 CE", "strike_price": 25700, "option_type": "CE", "expiry": "2025-12-02", "lot_size": 75, "ltp": 175.0},
+    ]
+
+    # Initial selection picks lowest >= 135 (141.0)
+    sel, _ = select_best_contract(candidates, "CE", None, has_open_position=False)
+    assert sel is not None and sel.instrument_key == "CE_2"
+
+    # If current contract drops to 122 AND position is OPEN, NEVER switch
+    dropped = [
+        {**candidates[1], "ltp": 122.0},
+        candidates[2],
+    ]
+    locked, _ = select_best_contract(dropped, "CE", sel, has_open_position=True)
+    assert locked is not None and locked.instrument_key == "CE_2"
+
+    # When position is closed (flat) and premium < 130, switch to >= 135 (CE_3 at 175)
+    switched, _ = select_best_contract(dropped, "CE", sel, has_open_position=False)
+    assert switched is not None and switched.instrument_key == "CE_3"
+
+
+def test_broker_fills_rejections_retries_reconciliation_and_dedup():
+    Session = _setup_db()
+    broker = PaperBrokerAdapter()
+    engine = ExecutionEngine(broker=broker, max_retries=3)
+
+    with Session() as db:
+        # 1. Transient error retries automatically and succeeds
+        broker.next_order_behavior = "transient_error"
+        res = engine.submit_entry_order(
+            db, "SIG1", "CE_KEY", "NIFTY 25800 CE", "CE", 25800.0, "2025-12-02", "1m",
+            "2025-11-26T09:35:00+05:30", 140.0, 32.0
+        )
+        assert res["status"] == "FILLED"
+        assert engine.reconcile_positions(db)["status"] == "MATCHED"
+
+        # 2. Duplicate entry signal on same candle timestamp is prevented
+        dup = engine.submit_entry_order(
+            db, "SIG1", "CE_KEY", "NIFTY 25800 CE", "CE", 25800.0, "2025-12-02", "1m",
+            "2025-11-26T09:35:00+05:30", 140.0, 32.0
+        )
+        assert dup["status"] == "DUPLICATE_PREVENTED"
+
+        # 3. Manual close settles position cleanly
+        close_res = engine.close_position(db, res["trade_id"], "2025-11-26T09:45:00+05:30", 155.0, 62.0, "Manual close")
+        assert close_res["status"] == "FILLED"
+        assert db.scalar(select(OpenPosition)) is None
+        closed = db.scalar(select(ClosedTrade))
+        assert closed is not None and closed.gross_pnl == (155.0 - 140.0) * 75
+
+        # 4. Rejected order does not open position
+        broker.next_order_behavior = "reject"
+        rej = engine.submit_entry_order(
+            db, "SIG2", "PE_KEY", "NIFTY 25800 PE", "PE", 25800.0, "2025-12-02", "1m",
+            "2025-11-26T09:46:00+05:30", 145.0, 31.0
+        )
+        assert rej["status"] == "REJECTED"
+        assert db.scalar(select(OpenPosition)) is None
+
+        # 5. Partial fill opens position with filled quantity only
+        broker.next_order_behavior = "partial_fill"
+        broker.partial_fill_ratio = 0.5
+        part = engine.submit_entry_order(
+            db, "SIG3", "PE_KEY", "NIFTY 25800 PE", "PE", 25800.0, "2025-12-02", "1m",
+            "2025-11-26T09:47:00+05:30", 145.0, 31.0
+        )
+        assert part["status"] == "PARTIAL"
+        pos = db.scalar(select(OpenPosition))
+        assert pos is not None and pos.quantity == 37
+
+        # 6. Kill switch blocks new entries
+        cfg = db.scalar(select(StrategyConfiguration).where(StrategyConfiguration.name == "default"))
+        assert cfg is not None
+        cfg.master_kill_switch = True
+        db.commit()
+        blocked = engine.submit_entry_order(
+            db, "SIG4", "CE_KEY2", "NIFTY 25900 CE", "CE", 25900.0, "2025-12-02", "1m",
+            "2025-11-26T09:48:00+05:30", 145.0, 31.0
+        )
+        assert blocked["status"] == "BLOCKED_BY_RISK"
+
+
+def test_live_signal_engine_dedup_and_5m_confirmation():
+    Session = _setup_db()
+    broker = PaperBrokerAdapter()
+    exec_eng = ExecutionEngine(broker=broker)
+    sig_eng = LiveSignalEngine(execution_engine=exec_eng)
+
+    ce_meta = {"instrument_key": "CE_1", "trading_symbol": "NIFTY 25800 CE", "option_type": "CE", "strike_price": 25800.0, "expiry": "2025-12-02"}
+    pe_meta = {"instrument_key": "PE_1", "trading_symbol": "NIFTY 25800 PE", "option_type": "PE", "strike_price": 25800.0, "expiry": "2025-12-02"}
+
+    start = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+    with Session() as db:
+        for i in range(5):
+            ts = (start + timedelta(minutes=i)).isoformat()
+            out = sig_eng.process_confirmed_minute_bar_bundle(
+                db,
+                active_timeframe="5m",
+                nifty_candle={"instrument_key": "NSE_INDEX|Nifty 50", "trading_symbol": "NIFTY 50", "timestamp": ts, "open": 25800, "high": 25810, "low": 25795, "close": 25805, "volume": 0},
+                ce_contract=ce_meta,
+                ce_candle={"instrument_key": "CE_1", "trading_symbol": "NIFTY 25800 CE", "timestamp": ts, "open": 140, "high": 142, "low": 139, "close": 141, "volume": 100},
+                pe_contract=pe_meta,
+                pe_candle={"instrument_key": "PE_1", "trading_symbol": "NIFTY 25800 PE", "timestamp": ts, "open": 140, "high": 142, "low": 139, "close": 141, "volume": 100},
+            )
+            if i < 4:
+                assert len(sig_eng.series_by_key["CE_1"].candles_5m) == 0
+            else:
+                assert len(sig_eng.series_by_key["CE_1"].candles_5m) == 1
+
+            # Duplicate 1m bar ignored
+            dup_out = sig_eng.process_confirmed_minute_bar_bundle(
+                db,
+                active_timeframe="5m",
+                nifty_candle={"instrument_key": "NSE_INDEX|Nifty 50", "trading_symbol": "NIFTY 50", "timestamp": ts, "open": 25800, "high": 25810, "low": 25795, "close": 25805, "volume": 0},
+                ce_contract=ce_meta,
+                ce_candle={"instrument_key": "CE_1", "trading_symbol": "NIFTY 25800 CE", "timestamp": ts, "open": 140, "high": 142, "low": 139, "close": 141, "volume": 100},
+                pe_contract=pe_meta,
+                pe_candle={"instrument_key": "PE_1", "trading_symbol": "NIFTY 25800 PE", "timestamp": ts, "open": 140, "high": 142, "low": 139, "close": 141, "volume": 100},
+            )
+            assert dup_out["ce_1m"] is None

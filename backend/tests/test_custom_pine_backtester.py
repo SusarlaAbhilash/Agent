@@ -1,0 +1,249 @@
+"""Custom Pine Script Backtester v4/v5/v6, Single-Instrument CE/PE, Isolation & Accuracy Tests (Section 27)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from app.config import IST
+from app.data_pipeline.importer import import_1m_dataset
+from app.db.base import Base
+from app.db.models import CustomScriptRun, StrategyConfiguration
+from app.db.session import get_db
+from app.main import app
+from app.pine_engine.backtester import run_custom_pine_backtest
+from app.pine_engine.parser import compile_pine_script
+
+
+def _seed_two_option_legs(tmp_path: Path):
+    start = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+    spot_rows = ["timestamp,open,high,low,close,volume,oi,instrument_key"]
+    opt_rows = ["timestamp,open,high,low,close,volume,oi,strike_price,option_type,expiry,trading_symbol,instrument_key,lot_size,weekly"]
+
+    # PE drops first 18 bars then rallies strongly -> generates trade on PE
+    pe_closes = (
+        [200.0 - i * 2.5 for i in range(18)]
+        + [163.0, 168.0, 174.0, 180.0, 187.0, 194.0, 202.0, 210.0, 218.0, 226.0, 235.0, 245.0]
+        + [244.0 - (i % 2) for i in range(60)]
+    )
+    # CE stays flat -> no trade on CE
+    ce_closes = [150.0 + (0.2 if i % 2 == 0 else -0.2) for i in range(90)]
+
+    for i in range(90):
+        ts = (start + timedelta(minutes=i)).isoformat()
+        spot_rows.append(f"{ts},25800,25805,25795,25802,0,0,NSE_INDEX|Nifty 50")
+        pe_c = pe_closes[i]
+        pe_o = pe_c - 2.0 if i >= 18 else pe_c + 1.0
+        opt_rows.append(
+            f"{ts},{pe_o},{max(pe_o, pe_c)+1},{min(pe_o, pe_c)-1},{pe_c},1000,50000,25800.0,PE,2025-12-02,NIFTY 25800 PE 02 DEC 25,NSE_FO|46702|02-12-2025,75,True"
+        )
+        ce_c = ce_closes[i]
+        opt_rows.append(
+            f"{ts},{ce_c-0.2},{ce_c+0.5},{ce_c-0.5},{ce_c},1000,50000,25800.0,CE,2025-12-02,NIFTY 25800 CE 02 DEC 25,NSE_FO|46701|02-12-2025,75,True"
+        )
+
+    sf = tmp_path / "spot.csv"
+    of = tmp_path / "opts.csv"
+    sf.write_text("\n".join(spot_rows), encoding="utf-8")
+    of.write_text("\n".join(opt_rows), encoding="utf-8")
+    return sf, of
+
+
+def test_pine_v4_v5_v6_compile_and_diagnostics():
+    v4 = """//@version=4
+study("V4 Test", overlay=true)
+len = input(14, "Length")
+r = rsi(close, len)
+buySig = crossover(r, 30)
+sellSig = crossunder(r, 60)
+plotshape(buySig, title="Buy")
+plotshape(sellSig, title="Sell")
+"""
+    c4 = compile_pine_script(v4)
+    assert c4.compiled_ok is True
+    assert c4.pine_version == 4
+    assert c4.script_type == "indicator"
+    assert "Buy" in c4.signal_outputs
+
+    v6 = """//@version=6
+strategy("V6 Test", overlay=true, process_orders_on_close=true)
+r = ta.rsi(close, 14)
+if ta.crossover(r, 30)
+    strategy.entry("L", strategy.long)
+if ta.crossover(r, 60)
+    strategy.close("L")
+"""
+    c6 = compile_pine_script(v6)
+    assert c6.compiled_ok is True
+    assert c6.pine_version == 6
+    assert c6.script_type == "strategy"
+
+    # Unsupported function & negative look-ahead indexing fail with line/col diagnostics
+    bad = """//@version=5
+strategy("Bad", overlay=true)
+x = request.security("NIFTY", "D", close[-1])
+"""
+    cb = compile_pine_script(bad)
+    assert cb.compiled_ok is False
+    assert any("request.security" in d.message and d.line == 3 for d in cb.diagnostics)
+    assert any("Negative look-ahead" in d.message for d in cb.diagnostics)
+
+
+def test_custom_pine_single_instrument_pe_both_and_isolation(tmp_path: Path):
+    db_path = tmp_path / "pine_test.db"
+    eng = create_engine(f"sqlite:///{db_path.as_posix()}", future=True, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+    sf, of = _seed_two_option_legs(tmp_path)
+
+    strategy_src = """//@version=5
+strategy("Single PE RSI Strategy", overlay=true, process_orders_on_close=true)
+rsiLen = input.int(14, "RSI Len")
+var int entriesSeen = 0
+r = ta.rsi(close, rsiLen)
+plot(r, title="RSI")
+if r[1] <= 30 and r > 30 and close > open
+    entriesSeen := entriesSeen + 1
+    strategy.entry("PE_Long", strategy.long)
+if r[1] < 60 and r >= 60
+    strategy.close("PE_Long")
+"""
+
+    indicator_only_src = """//@version=5
+indicator("Visual Only EMA", overlay=true)
+e = ta.ema(close, 9)
+plot(e, title="EMA9")
+"""
+
+    indicator_mapped_src = """//@version=5
+indicator("Mapped RSI Signals", overlay=true)
+r = ta.rsi(close, 14)
+buyCond = r[1] <= 30 and r > 30 and close > open
+exitCond = r[1] < 60 and r >= 60
+plotshape(buyCond, title="BuySig")
+plotshape(exitCond, title="ExitSig")
+"""
+
+    with Session() as db:
+        db.add(StrategyConfiguration(name="default", strategy_version="nifty_rsi_14_30_60_v1"))
+        db.commit()
+        import_1m_dataset(db, file_paths=[sf, of], auto_aggregate_5m=True)
+
+        # 1. Single PE contract backtest in BOTH mode (1m first, 5m second)
+        res1 = run_custom_pine_backtest(
+            db=db,
+            source_text=strategy_src,
+            instrument_type="PE",
+            expiry="2025-12-02",
+            strike_price=25800.0,
+            start_date="2025-11-26",
+            end_date="2025-11-26",
+            timeframe_mode="both",
+            script_name="PE Custom",
+        )
+        assert res1["ordered_timeframes"] == ["1m", "5m"]
+        assert res1["instrument"]["option_type"] == "PE"
+        assert res1["instrument"]["strike_price"] == 25800.0
+        assert len(res1["sections"]["1m"]["trades"]) >= 1
+        t0 = res1["sections"]["1m"]["trades"][0]
+        assert t0["option_type"] == "PE"
+        assert t0["entry_price"] > 0
+        assert t0["exit_price"] > t0["entry_price"]
+
+        # 2. Repeatability: identical run produces identical trades
+        res2 = run_custom_pine_backtest(
+            db=db,
+            source_text=strategy_src,
+            instrument_type="PE",
+            expiry="2025-12-02",
+            strike_price=25800.0,
+            start_date="2025-11-26",
+            end_date="2025-11-26",
+            timeframe_mode="both",
+            script_name="PE Custom",
+        )
+        assert res2["sections"]["1m"]["trades"] == res1["sections"]["1m"]["trades"]
+
+        # 3. Single CE contract (flat data) produces explicit NO TRADE banner
+        res_ce = run_custom_pine_backtest(
+            db=db,
+            source_text=strategy_src,
+            instrument_type="CE",
+            expiry="2025-12-02",
+            strike_price=25800.0,
+            start_date="2025-11-26",
+            end_date="2025-11-26",
+            timeframe_mode="1m",
+            script_name="CE Custom",
+        )
+        assert res_ce["sections"]["1m"]["trades"] == []
+        assert "NO TRADE" in res_ce["sections"]["1m"]["no_trade_banner"]
+
+        # 4. Visual-only indicator without mappings does NOT invent trades
+        res_vis = run_custom_pine_backtest(
+            db=db,
+            source_text=indicator_only_src,
+            instrument_type="PE",
+            expiry="2025-12-02",
+            strike_price=25800.0,
+            start_date="2025-11-26",
+            end_date="2025-11-26",
+            timeframe_mode="1m",
+        )
+        assert res_vis["sections"]["1m"]["trades"] == []
+        assert "visual" in res_vis["sections"]["1m"]["no_trade_reason"].lower()
+
+        # 5. Indicator WITH explicit mapped entry/exit signals produces exact trades
+        res_map = run_custom_pine_backtest(
+            db=db,
+            source_text=indicator_mapped_src,
+            instrument_type="PE",
+            expiry="2025-12-02",
+            strike_price=25800.0,
+            start_date="2025-11-26",
+            end_date="2025-11-26",
+            timeframe_mode="1m",
+            execution_settings={
+                "execution_model": "signal_candle_close",
+                "entry_signal_name": "BuySig",
+                "exit_signal_name": "ExitSig",
+            },
+        )
+        assert len(res_map["sections"]["1m"]["trades"]) >= 1
+        assert "User-mapped" in res_map["sections"]["1m"]["trades"][0]["entry_reason"]
+
+        # 6. Persisted runs exist
+        assert len(db.scalars(select(CustomScriptRun)).all()) == 5
+
+    # API test for /api/pine/backtest and /api/rsi/parity-validate
+    def _override():
+        with Session() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = _override
+    try:
+        client = TestClient(app)
+        resp = client.post(
+            "/api/pine/backtest",
+            json={
+                "script_name": "API PE Test",
+                "source_text": strategy_src,
+                "instrument_type": "PE",
+                "expiry": "2025-12-02",
+                "strike_price": 25800.0,
+                "start_date": "2025-11-26",
+                "end_date": "2025-11-26",
+                "timeframe_mode": "both",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["ordered_timeframes"] == ["1m", "5m"]
+
+        parity_resp = client.post("/api/rsi/parity-validate", json={"timeframe": "1m"})
+        assert parity_resp.status_code == 200
+        assert parity_resp.json()["status"] == "PASS"
+    finally:
+        app.dependency_overrides.clear()
