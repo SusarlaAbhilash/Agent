@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from app.backtest.engine import _run_single_leg_backtest, run_backtest
+from app.backtest.engine import _compute_summary_stats, _run_single_leg_backtest, run_backtest
 from app.config import IST
 from app.data_pipeline.importer import import_1m_dataset
 from app.db.base import Base
@@ -248,3 +248,30 @@ def test_final_candle_entry_is_reported_unfilled_not_fabricated():
     assert trades[0]["entry_signal_timestamp"] == timestamp.isoformat()
     assert annotated[0]["marker"] is None
     assert "no next candle" in trades[0]["exit_explanation"].lower()
+
+
+
+def test_drawdown_uses_realized_exit_order_and_groups_simultaneous_exits():
+    trades = [
+        {
+            "unresolved": False, "entry_epoch": 100, "exit_epoch": 300,
+            "option_type": "CE", "strike_price": 25800,
+            "gross_pnl": -100.0, "net_pnl": -100.0, "points": -1.0,
+        },
+        {
+            "unresolved": False, "entry_epoch": 200, "exit_epoch": 200,
+            "option_type": "PE", "strike_price": 25800,
+            "gross_pnl": 200.0, "net_pnl": 200.0, "points": 2.0,
+        },
+        {
+            "unresolved": False, "entry_epoch": 250, "exit_epoch": 300,
+            "option_type": "PE", "strike_price": 25800,
+            "gross_pnl": -50.0, "net_pnl": -50.0, "points": -0.5,
+        },
+    ]
+
+    stats = _compute_summary_stats(trades)
+
+    # Exit order is +200, then -150 at the same close timestamp.
+    assert stats["net_pnl"] == 50.0
+    assert stats["max_drawdown"] == 150.0
