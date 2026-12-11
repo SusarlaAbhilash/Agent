@@ -32,6 +32,7 @@ export interface CandlePoint {
   exit_satisfied?: boolean;
   exit_reason?: string;
   marker?: "ENTRY" | "EXIT" | null;
+  execution_price?: number | null;
   cp_delta_vol?: number | null;
   cp_support?: number | null;
   cp_resistance?: number | null;
