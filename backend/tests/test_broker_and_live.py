@@ -297,3 +297,23 @@ def test_live_rsi_history_seed_matches_wilder_for_1m_and_5m():
 
     engine.reset_series()
     assert engine.series_by_key == {}
+
+def test_risk_gate_rejects_non_positive_or_non_finite_reference_prices():
+    Session = _setup_db()
+    engine = ExecutionEngine(broker=PaperBrokerAdapter())
+
+    with Session() as db:
+        cfg = db.scalar(select(StrategyConfiguration).where(StrategyConfiguration.name == "default"))
+        assert cfg is not None
+        for price in (0.0, -1.0, float("nan"), float("inf")):
+            allowed, reason = engine.validate_entry_risk(
+                db,
+                cfg,
+                instrument_key="CE_PRICE_CHECK",
+                option_type="CE",
+                expiry="2026-12-17",
+                quantity=75,
+                reference_price=price,
+            )
+            assert allowed is False
+            assert reason == "Invalid reference price"
