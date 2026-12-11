@@ -228,82 +228,109 @@ class LiveSignalEngine:
                 pos.current_rsi = pe5["rsi"] if (pos.timeframe == "5m" and pe5) else pe1["rsi"]
                 pos.unrealized_pnl = round((pos.current_ltp - pos.entry_price) * pos.quantity, 2)
 
-        # Evaluate CE-only execution. PE is a synchronized RSI filter and
-        # never receives an entry or exit order from this strategy.
-        eval_pairs: list[tuple[str, dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]] = []
-        if active_timeframe == "1m" and ce1 is not None:
-            eval_pairs.append(("1m", ce_contract, ce1, pe1))
-        elif active_timeframe == "5m" and ce5 is not None:
-            eval_pairs.append(("5m", ce_contract, ce5, pe5))
+        # Evaluate symmetric CE/PE execution against the synchronized NIFTY
+        # spot RSI. Both option legs may enter; the opposite leg is a filter.
+        eval_pairs: list[
+            tuple[
+                str,
+                dict[str, Any] | None,
+                dict[str, Any] | None,
+                dict[str, Any] | None,
+                dict[str, Any] | None,
+            ]
+        ] = []
+        if active_timeframe == "1m" and (ce1 is not None or pe1 is not None):
+            eval_pairs.append(("1m", ce_contract, ce1, pe_contract, pe1))
+        elif active_timeframe == "5m" and (ce5 is not None or pe5 is not None):
+            eval_pairs.append(("5m", ce_contract, ce5, pe_contract, pe5))
 
-        for tf, c_meta, c_bar, p_bar in eval_pairs:
-            if not c_meta or not c_bar:
-                continue
+        for tf, ce_meta, ce_bar, pe_meta, pe_bar in eval_pairs:
             nifty_bar = n1 if tf == "1m" else n5
-            if not nifty_bar or nifty_bar.get("rsi") is None or nifty_bar.get("prev_rsi") is None:
-                continue
+            nifty_prev_rsi = nifty_bar.get("prev_rsi") if nifty_bar else None
+            nifty_curr_rsi = nifty_bar.get("rsi") if nifty_bar else None
 
-            # Exit existing CE positions first. PE RSI never blocks an exit.
-            open_pos = db.scalar(
-                select(OpenPosition).where(OpenPosition.instrument_key == c_meta["instrument_key"])
-            )
-            if open_pos is not None:
-                ex = evaluate_exit(c_bar.get("prev_rsi"), c_bar.get("rsi"), is_candle_complete=True)
+            # Exits are evaluated independently on each held option leg. The
+            # opposite option and NIFTY RSI filters never block an exit.
+            for leg_meta, leg_bar in ((ce_meta, ce_bar), (pe_meta, pe_bar)):
+                if not leg_meta or not leg_bar:
+                    continue
+                open_pos = db.scalar(
+                    select(OpenPosition).where(OpenPosition.instrument_key == leg_meta["instrument_key"])
+                )
+                if open_pos is None:
+                    continue
+                ex = evaluate_exit(
+                    leg_bar.get("prev_rsi"),
+                    leg_bar.get("rsi"),
+                    is_candle_complete=True,
+                )
                 if ex.condition_met:
-                    sig_id = self._record_signal(db, c_meta, tf, c_bar, None, "EXIT", ex.reason)
+                    sig_id = self._record_signal(db, leg_meta, tf, leg_bar, None, "EXIT", ex.reason)
                     if sig_id:
                         res = self.execution_engine.close_position(
                             db,
                             trade_id=open_pos.trade_id,
-                            exit_signal_timestamp=c_bar["timestamp"],
-                            exit_reference_price=c_bar["close"],
-                            exit_rsi=c_bar.get("rsi"),
+                            exit_signal_timestamp=leg_bar["timestamp"],
+                            exit_reference_price=leg_bar["close"],
+                            exit_rsi=leg_bar.get("rsi"),
                             exit_reason=ex.reason,
                             signal_id=sig_id,
                         )
                         events.append({"type": "EXIT", "timeframe": tf, "signal_id": sig_id, "result": res})
 
-            existing_pos = db.scalar(
-                select(OpenPosition).where(OpenPosition.instrument_key == c_meta["instrument_key"])
-            )
-            if existing_pos is not None:
-                continue
-            opp_rsi = (
-                p_bar.get("rsi")
-                if p_bar is not None and p_bar.get("epoch_sec") == c_bar.get("epoch_sec")
-                else None
-            )
-            ent = evaluate_entry(
-                prev_rsi=c_bar.get("prev_rsi"),
-                curr_rsi=c_bar.get("rsi"),
-                candle_open=c_bar["open"],
-                candle_close=c_bar["close"],
-                opposite_rsi=opp_rsi,
-                is_candle_complete=True,
-                nifty_prev_rsi=nifty_bar.get("prev_rsi"),
-                nifty_curr_rsi=nifty_bar.get("rsi"),
-            )
-            if ent.condition_met and ent.allowed:
-                sig_id = self._record_signal(db, c_meta, tf, c_bar, opp_rsi, "ENTRY", ent.reason)
-                if sig_id:
-                    res = self.execution_engine.submit_entry_order(
-                        db,
-                        signal_id=sig_id,
-                        instrument_key=c_meta["instrument_key"],
-                        trading_symbol=c_meta["trading_symbol"],
-                        option_type=c_meta["option_type"],
-                        strike_price=float(c_meta["strike_price"]),
-                        expiry=c_meta["expiry"],
-                        timeframe=tf,
-                        signal_candle_timestamp=c_bar["timestamp"],
-                        signal_candle_close=c_bar["close"],
-                        entry_rsi=float(c_bar["rsi"]),
-                    )
-                    events.append({"type": "ENTRY", "timeframe": tf, "signal_id": sig_id, "result": res})
-            elif ent.cross_up_30 and not ent.allowed:
-                sig_id = self._record_signal(db, c_meta, tf, c_bar, opp_rsi, "BLOCKED", ent.reason)
-                if sig_id:
-                    events.append({"type": "BLOCKED", "timeframe": tf, "signal_id": sig_id, "reason": ent.reason})
+            # A new CE or PE entry requires the same-timestamp opposite RSI and
+            # NIFTY spot RSI recovery. Missing/stale observations are blocked
+            # and recorded, rather than silently dropping a potential signal.
+            for leg_meta, leg_bar, opposite_bar in (
+                (ce_meta, ce_bar, pe_bar),
+                (pe_meta, pe_bar, ce_bar),
+            ):
+                if not leg_meta or not leg_bar:
+                    continue
+                existing_pos = db.scalar(
+                    select(OpenPosition).where(OpenPosition.instrument_key == leg_meta["instrument_key"])
+                )
+                if existing_pos is not None:
+                    continue
+
+                opposite_rsi = (
+                    opposite_bar.get("rsi")
+                    if opposite_bar is not None
+                    and opposite_bar.get("epoch_sec") == leg_bar.get("epoch_sec")
+                    else None
+                )
+                ent = evaluate_entry(
+                    prev_rsi=leg_bar.get("prev_rsi"),
+                    curr_rsi=leg_bar.get("rsi"),
+                    candle_open=leg_bar["open"],
+                    candle_close=leg_bar["close"],
+                    opposite_rsi=opposite_rsi,
+                    is_candle_complete=True,
+                    nifty_prev_rsi=nifty_prev_rsi,
+                    nifty_curr_rsi=nifty_curr_rsi,
+                    require_nifty_rsi=True,
+                )
+                if ent.condition_met and ent.allowed:
+                    sig_id = self._record_signal(db, leg_meta, tf, leg_bar, opposite_rsi, "ENTRY", ent.reason)
+                    if sig_id:
+                        res = self.execution_engine.submit_entry_order(
+                            db,
+                            signal_id=sig_id,
+                            instrument_key=leg_meta["instrument_key"],
+                            trading_symbol=leg_meta["trading_symbol"],
+                            option_type=leg_meta["option_type"],
+                            strike_price=float(leg_meta["strike_price"]),
+                            expiry=leg_meta["expiry"],
+                            timeframe=tf,
+                            signal_candle_timestamp=leg_bar["timestamp"],
+                            signal_candle_close=leg_bar["close"],
+                            entry_rsi=float(leg_bar["rsi"]),
+                        )
+                        events.append({"type": "ENTRY", "timeframe": tf, "signal_id": sig_id, "result": res})
+                elif ent.cross_up_30 and not ent.allowed:
+                    sig_id = self._record_signal(db, leg_meta, tf, leg_bar, opposite_rsi, "BLOCKED", ent.reason)
+                    if sig_id:
+                        events.append({"type": "BLOCKED", "timeframe": tf, "signal_id": sig_id, "reason": ent.reason})
 
         db.commit()
         return {"events": events, "nifty_1m": n1, "ce_1m": ce1, "pe_1m": pe1}
