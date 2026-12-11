@@ -209,6 +209,7 @@ def resolve_historical_contract(
         .where(Instrument.expiry == expiry)
         .where(Instrument.strike_price == float(strike_price))
         .where(Instrument.option_type == option_type.upper())
+        .where(Instrument.trading_symbol.like("NIFTY %"))
     )
     if inst is not None and (exp_verified is not None or inst.verified):
         return inst
@@ -224,6 +225,7 @@ def resolve_historical_contract(
         .where(HistoricalCandle.expiry == expiry)
         .where(HistoricalCandle.strike_price == float(strike_price))
         .where(HistoricalCandle.option_type == option_type.upper())
+        .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
         .limit(1)
     ).first()
     if candle_row is None:
