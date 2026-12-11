@@ -129,6 +129,11 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
       ctx.restore();
     }
   }, [showChartPrime, overlays, theme]);
+  const drawChartPrimeBoxesRef = useRef(drawChartPrimeBoxes);
+
+  useEffect(() => {
+    drawChartPrimeBoxesRef.current = drawChartPrimeBoxes;
+  }, [drawChartPrimeBoxes]);
 
   useEffect(() => {
     const cEl = candleContainerRef.current;
@@ -279,7 +284,7 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
         if (canvas) {
           canvas.width = cEl.clientWidth;
           canvas.height = 240;
-          drawChartPrimeBoxes();
+          drawChartPrimeBoxesRef.current();
         }
       }
       if (rEl) rsiChart.applyOptions({ width: rEl.clientWidth });
@@ -293,7 +298,7 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
       candleChart.remove();
       rsiChart.remove();
     };
-  }, [chartId, theme, syncHub, drawChartPrimeBoxes]);
+  }, [chartId, theme, syncHub]);
 
   // Update candles, RSI, LuxAlgo segments, ChartPrime boxes, and combined markers
   useEffect(() => {
