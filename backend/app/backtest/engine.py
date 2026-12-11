@@ -322,38 +322,94 @@ def _run_single_leg_backtest(
     allow_incomplete_5m: bool,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
     """
-    Execute deterministic backtest on a single option contract series.
-    Returns (trades, annotated_candles_with_verification, no_trade_reason).
+    Execute confirmed-candle signals at the NEXT candle open.
+
+    A signal is only known after its candle closes. Filling at that same close
+    introduces look-ahead/optimistic execution. The next available chronological
+    candle open is therefore the earliest executable price. Signals on the final
+    candle remain unfilled and are reported as such, never fabricated.
     """
     if not candles:
         return [], [], "Required candles were missing"
 
+    candles = sorted(candles, key=lambda item: int(item["epoch_sec"]))
     trades: list[dict[str, Any]] = []
     annotated: list[dict[str, Any]] = []
-
     open_trade: dict[str, Any] | None = None
+    pending_entry: dict[str, Any] | None = None
+    pending_exit: dict[str, Any] | None = None
     saw_cross_above_30 = False
     saw_red_on_cross = False
     saw_opp_above_60 = False
     saw_opp_missing = False
 
-    for c in candles:
-        epoch = c["epoch_sec"]
+    for index, candle in enumerate(candles):
+        epoch = int(candle["epoch_sec"])
         opp_rsi = opp_rsi_by_epoch.get(epoch)
-        is_complete = c["is_complete"] or allow_incomplete_5m
+        complete = bool(candle.get("is_complete", True)) or allow_incomplete_5m
+        marker: str | None = None
+        execution_note: str | None = None
+
+        # Execute orders scheduled by the previous confirmed candle at this
+        # candle's open. An exit takes precedence over any new entry on this bar.
+        if pending_exit is not None and open_trade is not None:
+            exit_price = float(candle["open"])
+            points = exit_price - float(open_trade["entry_price"])
+            gross = points * quantity
+            net = gross - charges_per_trade
+            trades.append({
+                **open_trade,
+                "exit_timestamp": candle["timestamp"],
+                "exit_epoch": epoch,
+                "exit_price": exit_price,
+                "exit_rsi": candle.get("rsi"),
+                "exit_signal_timestamp": pending_exit["signal_timestamp"],
+                "exit_signal_price": pending_exit["signal_price"],
+                "points": round(points, 4),
+                "gross_pnl": round(gross, 2),
+                "charges": round(charges_per_trade, 2),
+                "net_pnl": round(net, 2),
+                "exit_explanation": pending_exit["reason"],
+                "unresolved": False,
+            })
+            open_trade = None
+            pending_exit = None
+            marker = "EXIT"
+            execution_note = "Exit filled at next candle open"
+        elif pending_entry is not None and open_trade is None:
+            open_trade = {
+                "trade_date": trade_date,
+                "instrument_key": instrument.instrument_key,
+                "trading_symbol": instrument.trading_symbol,
+                "option_type": instrument.option_type,
+                "strike_price": instrument.strike_price,
+                "expiry": instrument.expiry,
+                "timeframe": timeframe,
+                "entry_timestamp": candle["timestamp"],
+                "entry_epoch": epoch,
+                "entry_price": float(candle["open"]),
+                "entry_rsi": pending_entry["signal_rsi"],
+                "entry_signal_timestamp": pending_entry["signal_timestamp"],
+                "entry_signal_price": pending_entry["signal_price"],
+                "quantity": quantity,
+                "entry_explanation": pending_entry["reason"],
+            }
+            pending_entry = None
+            marker = "ENTRY"
+            execution_note = "Entry filled at next candle open"
 
         entry_eval = evaluate_entry(
-            prev_rsi=c["prev_rsi"],
-            curr_rsi=c["rsi"],
-            candle_open=c["open"],
-            candle_close=c["close"],
+            prev_rsi=candle.get("prev_rsi"),
+            curr_rsi=candle.get("rsi"),
+            candle_open=float(candle["open"]),
+            candle_close=float(candle["close"]),
             opposite_rsi=opp_rsi,
-            is_candle_complete=is_complete,
+            is_candle_complete=complete,
         )
         exit_eval = evaluate_exit(
-            prev_rsi=c["prev_rsi"],
-            curr_rsi=c["rsi"],
-            is_candle_complete=is_complete,
+            prev_rsi=candle.get("prev_rsi"),
+            curr_rsi=candle.get("rsi"),
+            is_candle_complete=complete,
         )
 
         if entry_eval.cross_up_30:
@@ -365,76 +421,84 @@ def _run_single_leg_backtest(
             elif entry_eval.opposite_blocked:
                 saw_opp_above_60 = True
 
-        marker: str | None = None
-        if open_trade is None and entry_eval.allowed:
-            open_trade = {
-                "trade_date": trade_date,
-                "instrument_key": instrument.instrument_key,
-                "trading_symbol": instrument.trading_symbol,
-                "option_type": instrument.option_type,
-                "strike_price": instrument.strike_price,
-                "expiry": instrument.expiry,
-                "timeframe": timeframe,
-                "entry_timestamp": c["timestamp"],
-                "entry_epoch": epoch,
-                "entry_price": c["close"],  # Signal candle close
-                "entry_rsi": c["rsi"],
-                "quantity": quantity,
-                "entry_explanation": entry_eval.reason,
+        # A confirmed signal is queued for the next bar; never filled on its
+        # own close. Avoid queuing while an entry/exit is already pending.
+        if marker is None and open_trade is None and pending_entry is None and entry_eval.allowed:
+            pending_entry = {
+                "signal_timestamp": candle["timestamp"],
+                "signal_price": float(candle["close"]),
+                "signal_rsi": float(candle["rsi"]),
+                "reason": entry_eval.reason,
             }
-            marker = "ENTRY"
-        elif open_trade is not None and exit_eval.condition_met:
-            exit_price = c["close"]  # Signal candle close
-            pts = exit_price - open_trade["entry_price"]
-            gross = pts * quantity
-            net = gross - charges_per_trade
-            trades.append(
-                {
-                    **open_trade,
-                    "exit_timestamp": c["timestamp"],
-                    "exit_epoch": epoch,
-                    "exit_price": exit_price,
-                    "exit_rsi": c["rsi"],
-                    "points": round(pts, 4),
-                    "gross_pnl": round(gross, 2),
-                    "charges": round(charges_per_trade, 2),
-                    "net_pnl": round(net, 2),
-                    "exit_explanation": exit_eval.reason,
-                    "unresolved": False,
-                }
-            )
-            open_trade = None
-            marker = "EXIT"
-
-        annotated.append(
-            {
-                **c,
-                "opposite_rsi": opp_rsi,
-                "entry_satisfied": entry_eval.condition_met,
-                "entry_allowed": entry_eval.allowed,
-                "entry_reason": entry_eval.reason,
-                "exit_satisfied": exit_eval.condition_met,
-                "exit_reason": exit_eval.reason,
-                "marker": marker,
+        elif marker is None and open_trade is not None and pending_exit is None and exit_eval.condition_met:
+            pending_exit = {
+                "signal_timestamp": candle["timestamp"],
+                "signal_price": float(candle["close"]),
+                "reason": exit_eval.reason,
             }
-        )
 
+        annotated.append({
+            **candle,
+            "opposite_rsi": opp_rsi,
+            "entry_satisfied": entry_eval.condition_met,
+            "entry_allowed": entry_eval.allowed,
+            "entry_reason": entry_eval.reason,
+            "exit_satisfied": exit_eval.condition_met,
+            "exit_reason": exit_eval.reason,
+            "marker": marker,
+            "execution_note": execution_note,
+            "entry_signal_pending": pending_entry is not None,
+            "exit_signal_pending": pending_exit is not None,
+        })
+
+    # Never manufacture a fill after the final historical candle.
+    if pending_entry is not None:
+        trades.append({
+            "trade_date": trade_date,
+            "instrument_key": instrument.instrument_key,
+            "trading_symbol": instrument.trading_symbol,
+            "option_type": instrument.option_type,
+            "strike_price": instrument.strike_price,
+            "expiry": instrument.expiry,
+            "timeframe": timeframe,
+            "entry_timestamp": None,
+            "entry_epoch": None,
+            "entry_price": None,
+            "entry_rsi": pending_entry["signal_rsi"],
+            "entry_signal_timestamp": pending_entry["signal_timestamp"],
+            "entry_signal_price": pending_entry["signal_price"],
+            "quantity": quantity,
+            "entry_explanation": pending_entry["reason"],
+            "exit_timestamp": None,
+            "exit_epoch": None,
+            "exit_price": None,
+            "exit_rsi": None,
+            "points": None,
+            "gross_pnl": None,
+            "charges": 0.0,
+            "net_pnl": None,
+            "exit_explanation": "Entry signal occurred on the final candle; no next candle was available for execution",
+            "unresolved": True,
+            "unfilled_entry": True,
+        })
     if open_trade is not None:
-        trades.append(
-            {
-                **open_trade,
-                "exit_timestamp": None,
-                "exit_epoch": None,
-                "exit_price": None,
-                "exit_rsi": None,
-                "points": None,
-                "gross_pnl": None,
-                "charges": round(charges_per_trade / 2.0, 2),
-                "net_pnl": None,
-                "exit_explanation": "No valid exit occurred before the end of available data",
-                "unresolved": True,
-            }
-        )
+        trades.append({
+            **open_trade,
+            "exit_timestamp": None,
+            "exit_epoch": None,
+            "exit_price": None,
+            "exit_rsi": None,
+            "points": None,
+            "gross_pnl": None,
+            "charges": round(charges_per_trade / 2.0, 2),
+            "net_pnl": None,
+            "exit_explanation": (
+                "Exit signal occurred on the final candle; no next candle was available for execution"
+                if pending_exit
+                else "No valid exit occurred before the end of available data"
+            ),
+            "unresolved": True,
+        })
 
     no_trade_reason: str | None = None
     if not trades:
