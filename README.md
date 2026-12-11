@@ -32,7 +32,7 @@ A full-stack algorithmic trading, historical 1m-to-5m aggregation, backtesting, 
   - `Open = first 1m Open`, `High = max(1m High)`, `Low = min(1m Low)`, `Close = last 1m Close`
   - `Volume = sum(1m Volume)`
   - `OI = last valid 1m OI snapshot` (never summed), `change_in_oi = last - first`
-  - Missing 1m candles flag the 5m interval `is_complete = False` and exclude it from default strategy evaluation.
+  - Missing 1m candles flag the 5m interval `is_complete = False`; incomplete intervals remain visible for diagnosis but are excluded from the 5m RSI input series and strategy signal evaluation.
 - Automatic post-aggregation validation (`DataValidationReport`) verifies every 5m bar against its 1m source and reports `PASS`/`FAIL`.
 
 
