@@ -755,7 +755,15 @@ def run_backtest(
                     }
                 )
 
-        tf_trades.sort(key=lambda t: (t["entry_epoch"], t["option_type"], t["strike_price"]))
+        # Final-bar entry signals have no executable fill and therefore no entry_epoch.
+        # Keep them after real fills without comparing None and int values.
+        tf_trades.sort(
+            key=lambda t: (
+                t["entry_epoch"] if t.get("entry_epoch") is not None else float("inf"),
+                t["option_type"],
+                t["strike_price"],
+            )
+        )
         for idx, t in enumerate(tf_trades, start=1):
             t["trade_number"] = idx
             if persist and t.get("entry_timestamp") is not None and t.get("entry_price") is not None:
