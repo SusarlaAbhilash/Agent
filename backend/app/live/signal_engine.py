@@ -110,6 +110,20 @@ class LiveSignalEngine:
             self.series_by_key[instrument_key] = LiveInstrumentSeries(instrument_key, trading_symbol)
         return self.series_by_key[instrument_key]
 
+    def reset_series(self) -> None:
+        """Clear in-memory candle/RSI state before starting a new replay session."""
+        self.series_by_key.clear()
+
+    def seed_instrument_history(self, candles: list[dict[str, Any]]) -> None:
+        """Warm 1m and derived 5m Wilder RSI from chronological historical candles."""
+        if not candles:
+            return
+        ordered = sorted(candles, key=lambda candle: candle["timestamp"])
+        first = ordered[0]
+        series = self.get_or_create_series(first["instrument_key"], first["trading_symbol"])
+        for candle in ordered:
+            series.add_confirmed_1m_candle(candle)
+
     def _persist_live_candle(self, db: Session, timeframe: str, c: dict[str, Any]) -> None:
         row = {
             "instrument_key": c["instrument_key"],
