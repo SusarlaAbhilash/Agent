@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 from typing import Any
 
 from fastapi import WebSocket
@@ -11,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.brokers.paper import PaperBrokerAdapter
 from app.brokers.upstox import UpstoxBrokerAdapter
-from app.config import IST, UNDERLYING_KEY, get_settings
-from app.db.models import HistoricalCandle, IndicatorSetting, Instrument, OpenPosition, StrategyConfiguration
+from app.config import UNDERLYING_KEY, get_settings
+from app.db.models import HistoricalCandle, IndicatorSetting, OpenPosition, StrategyConfiguration
 from app.db.session import get_session_factory
 from app.indicators.chartprime import compute_chartprime_high_volume_boxes
 from app.indicators.luxalgo import compute_luxalgo_sr_with_breaks
