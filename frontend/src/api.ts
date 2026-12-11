@@ -51,6 +51,9 @@ export const api = {
     }),
   importLocalFiles: (body: any) =>
     request<any>("/api/historical/import", { method: "POST", body: JSON.stringify(body) }),
+  getRepositoryHistoricalDataset: () => request<any>("/api/historical/repository-dataset"),
+  importRepositoryHistoricalDataset: () =>
+    request<any>("/api/historical/import-repository-dataset", { method: "POST" }),
   uploadHistoricalFiles: async (files: FileList) => {
     const formData = new FormData();
     Array.from(files).forEach((f) => formData.append("files", f));
