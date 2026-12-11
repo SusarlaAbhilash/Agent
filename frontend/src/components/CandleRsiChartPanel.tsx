@@ -80,6 +80,11 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
     return map;
   }, [candles]);
 
+  const candleByEpochRef = useRef(candleByEpoch);
+  useEffect(() => {
+    candleByEpochRef.current = candleByEpoch;
+  }, [candleByEpoch]);
+
   const latestCandle = candles.length > 0 ? candles[candles.length - 1] : null;
   const activeDisplay = hovered ?? latestCandle;
 
@@ -226,8 +231,8 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
         rsiChart,
         candleSeries,
         rsiSeries,
-        getCloseAtTime: (t: number) => candleByEpoch.get(t)?.close,
-        getRsiAtTime: (t: number) => candleByEpoch.get(t)?.rsi ?? undefined,
+        getCloseAtTime: (t: number) => candleByEpochRef.current.get(t)?.close,
+        getRsiAtTime: (t: number) => candleByEpochRef.current.get(t)?.rsi ?? undefined,
       });
     }
 
@@ -259,7 +264,7 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
         syncHub?.broadcastCrosshair(chartId, undefined);
         return;
       }
-      const c = candleByEpoch.get(Number(time)) || null;
+      const c = candleByEpochRef.current.get(Number(time)) || null;
       setHovered(c);
       onInspectCandleRef.current?.(c);
       syncHub?.broadcastCrosshair(chartId, time);
@@ -288,7 +293,7 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
       candleChart.remove();
       rsiChart.remove();
     };
-  }, [chartId, theme, syncHub, candleByEpoch, drawChartPrimeBoxes]);
+  }, [chartId, theme, syncHub, drawChartPrimeBoxes]);
 
   // Update candles, RSI, LuxAlgo segments, ChartPrime boxes, and combined markers
   useEffect(() => {
