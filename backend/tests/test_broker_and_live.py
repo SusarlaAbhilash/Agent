@@ -9,10 +9,10 @@ from sqlalchemy.orm import sessionmaker
 from app.brokers.paper import PaperBrokerAdapter
 from app.config import IST, STRATEGY_VERSION
 from app.db.base import Base
-from app.db.models import ClosedTrade, OpenPosition, Order, Signal, StrategyConfiguration
+from app.db.models import ClosedTrade, OpenPosition, Order, StrategyConfiguration
 from app.live.execution_engine import ExecutionEngine
 from app.live.signal_engine import LiveSignalEngine
-from app.live.strike_selector import SelectedContract, select_best_contract
+from app.live.strike_selector import select_best_contract
 
 
 def _setup_db():
@@ -123,7 +123,7 @@ def test_live_signal_engine_dedup_and_5m_confirmation():
     with Session() as db:
         for i in range(5):
             ts = (start + timedelta(minutes=i)).isoformat()
-            out = sig_eng.process_confirmed_minute_bar_bundle(
+            sig_eng.process_confirmed_minute_bar_bundle(
                 db,
                 active_timeframe="5m",
                 nifty_candle={"instrument_key": "NSE_INDEX|Nifty 50", "trading_symbol": "NIFTY 50", "timestamp": ts, "open": 25800, "high": 25810, "low": 25795, "close": 25805, "volume": 0},
