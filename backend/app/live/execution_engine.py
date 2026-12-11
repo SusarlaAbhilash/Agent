@@ -74,18 +74,22 @@ class ExecutionEngine:
         if len(open_positions) >= cfg.max_open_positions:
             return False, f"Max open positions ({cfg.max_open_positions}) reached"
 
-        trade_capital = quantity * reference_price
-        if trade_capital > cfg.max_capital_per_trade:
-            return False, f"Trade capital {trade_capital:.2f} exceeds max_capital_per_trade ({cfg.max_capital_per_trade:.2f})"
-
-        open_capital = sum(p.quantity * p.entry_price for p in open_positions)
-        if (open_capital + trade_capital) > cfg.max_daily_capital:
-            return False, f"Daily capital limit ({cfg.max_daily_capital:.2f}) exceeded"
-
         today_str = datetime.now(IST).date().isoformat()
         closed_today = db.scalars(
             select(ClosedTrade).where(ClosedTrade.entry_timestamp.startswith(today_str))
         ).all()
+
+        trade_capital = quantity * reference_price
+        if trade_capital > cfg.max_capital_per_trade:
+            return False, f"Trade capital {trade_capital:.2f} exceeds max_capital_per_trade ({cfg.max_capital_per_trade:.2f})"
+
+        # Daily capital is cumulative deployment for the trading day, not only
+        # capital currently tied up in open positions. Closed trades still count.
+        deployed_today = sum(p.quantity * p.entry_price for p in open_positions)
+        deployed_today += sum(t.quantity * t.entry_price for t in closed_today)
+        if (deployed_today + trade_capital) > cfg.max_daily_capital:
+            return False, f"Daily capital limit ({cfg.max_daily_capital:.2f}) exceeded"
+
         realized_pnl = sum(t.net_pnl for t in closed_today)
         unrealized_pnl = sum(p.unrealized_pnl for p in open_positions)
         if (realized_pnl + unrealized_pnl) <= -abs(cfg.max_daily_loss):
