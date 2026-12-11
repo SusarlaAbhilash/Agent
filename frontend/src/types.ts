@@ -103,9 +103,13 @@ export interface BacktestTrade {
   strike_price: number;
   expiry: string;
   timeframe: string;
+  entry_signal_timestamp?: string | null;
+  entry_signal_price?: number | null;
   entry_timestamp: string | null;
   entry_price: number | null;
   entry_rsi: number;
+  exit_signal_timestamp?: string | null;
+  exit_signal_price?: number | null;
   exit_timestamp: string | null;
   exit_price: number | null;
   exit_rsi: number | null;
