@@ -75,7 +75,7 @@ def _seed_defaults(db: Session) -> None:
                     "source": "close",
                     "entry": "prev_rsi <= 30 and curr_rsi > 30 and close > open and opposite_rsi <= 60",
                     "exit": "prev_rsi < 60 and curr_rsi >= 60",
-                    "execution_model": "signal_candle_close",
+                    "execution_model": "next_candle_open",
                 },
             )
         )
