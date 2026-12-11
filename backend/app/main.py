@@ -643,6 +643,16 @@ def api_historical_strikes(trade_date: str, expiry: str, db: Session = Depends(g
 
 @app.post("/api/backtest/run")
 def api_run_backtest(req: BacktestRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    from datetime import date as date_type
+
+    try:
+        trade_date_value = date_type.fromisoformat(req.trade_date)
+        expiry_value = date_type.fromisoformat(req.expiry)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Trading date and expiry must be valid YYYY-MM-DD dates") from exc
+    if expiry_value < trade_date_value:
+        raise HTTPException(status_code=400, detail="Historical expiry must be on or after the trading date")
+
     ce_strikes = list(req.ce_strikes)
     pe_strikes = list(req.pe_strikes)
     if req.all_strikes:
