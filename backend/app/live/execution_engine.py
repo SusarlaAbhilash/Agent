@@ -38,6 +38,18 @@ class ExecutionEngine:
     def _log_audit(self, db: Session, action: str, level: str, message: str, details: dict[str, Any] | None = None) -> None:
         db.add(AuditLog(category="execution", action=action, level=level, message=message, details_json=details))
 
+    def _broker_mode_error(self, mode: str) -> str | None:
+        expected_broker = {"PAPER": "paper", "LIVE": "upstox"}.get(mode.upper())
+        active_broker = str(getattr(self.broker, "name", "")).lower()
+        if expected_broker is None:
+            return f"Unsupported execution mode: {mode}"
+        if active_broker != expected_broker:
+            return (
+                f"{mode.upper()} mode requires the {expected_broker} broker adapter; "
+                f"active broker is {active_broker or 'unknown'}"
+            )
+        return None
+
     def _place_with_retry(self, req: BrokerOrderRequest) -> BrokerOrderResponse:
         last_err: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
@@ -62,6 +74,10 @@ class ExecutionEngine:
             return False, "Master kill switch is active"
         if not cfg.paper_trading and not cfg.live_trading_enabled:
             return False, "Live trading requires explicit enablement"
+        mode = "PAPER" if cfg.paper_trading else "LIVE"
+        broker_mode_error = self._broker_mode_error(mode)
+        if broker_mode_error:
+            return False, broker_mode_error
         if option_type not in {"CE", "PE"}:
             return False, f"Out-of-scope option type: {option_type}"
         if not expiry or not instrument_key:
@@ -264,6 +280,22 @@ class ExecutionEngine:
         if pos is None:
             return {"status": "NOT_FOUND", "trade_id": trade_id}
 
+        broker_mode_error = self._broker_mode_error(pos.mode)
+        if broker_mode_error:
+            self._log_audit(
+                db,
+                "exit_blocked_broker_mode",
+                "ERROR",
+                broker_mode_error,
+                {"trade_id": trade_id, "instrument_key": pos.instrument_key},
+            )
+            db.commit()
+            return {
+                "status": "BLOCKED_BROKER_MODE_MISMATCH",
+                "trade_id": trade_id,
+                "reason": broker_mode_error,
+            }
+
         idempotency_key = f"EXIT:{pos.trade_id}"
         existing_exit = db.scalar(select(Order).where(Order.idempotency_key == idempotency_key))
         if existing_exit is not None and existing_exit.status == "FILLED":
@@ -375,8 +407,26 @@ class ExecutionEngine:
 
     def reconcile_positions(self, db: Session) -> dict[str, Any]:
         """Compare DB OpenPosition records against BrokerAdapter.get_positions()."""
-        broker_positions = {p["instrument_key"]: p for p in self.broker.get_positions() if int(p.get("quantity", 0)) != 0}
         db_positions = {p.instrument_key: p for p in db.scalars(select(OpenPosition)).all()}
+        mode_mismatches = [
+            {
+                "instrument_key": key,
+                "issue": self._broker_mode_error(position.mode),
+                "db_mode": position.mode,
+                "active_broker": str(getattr(self.broker, "name", "unknown")),
+            }
+            for key, position in db_positions.items()
+            if self._broker_mode_error(position.mode)
+        ]
+        if mode_mismatches:
+            return {
+                "status": "BLOCKED_BROKER_MODE_MISMATCH",
+                "db_open_count": len(db_positions),
+                "broker_open_count": None,
+                "discrepancies": mode_mismatches,
+            }
+
+        broker_positions = {p["instrument_key"]: p for p in self.broker.get_positions() if int(p.get("quantity", 0)) != 0}
         discrepancies: list[dict[str, Any]] = []
 
         for key, db_pos in db_positions.items():

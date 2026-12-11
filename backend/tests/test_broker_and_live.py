@@ -317,3 +317,71 @@ def test_risk_gate_rejects_non_positive_or_non_finite_reference_prices():
             )
             assert allowed is False
             assert reason == "Invalid reference price"
+
+
+def test_execution_mode_must_match_active_broker_for_entry_close_and_reconcile():
+    Session = _setup_db()
+
+    class UpstoxAdapterTestDouble(PaperBrokerAdapter):
+        name = "upstox"
+
+    paper_engine = ExecutionEngine(broker=PaperBrokerAdapter())
+    upstox_test_engine = ExecutionEngine(broker=UpstoxAdapterTestDouble())
+
+    with Session() as db:
+        cfg = db.scalar(select(StrategyConfiguration).where(StrategyConfiguration.name == "default"))
+        assert cfg is not None
+        cfg.paper_trading = False
+        cfg.live_trading_enabled = True
+        db.commit()
+
+        blocked_entry = paper_engine.submit_entry_order(
+            db,
+            "SIG-LIVE-BLOCKED",
+            "NSE_FO|PAPER|NIFTY",
+            "NIFTY 25800 CE",
+            "CE",
+            25800.0,
+            "2026-12-17",
+            "1m",
+            "2026-12-12T09:30:00+05:30",
+            140.0,
+            35.0,
+        )
+        assert blocked_entry["status"] == "BLOCKED_BY_RISK"
+        assert "requires the upstox broker adapter" in blocked_entry["reason"]
+        assert db.scalar(select(Order)) is None
+        assert db.scalar(select(OpenPosition)) is None
+
+        live_entry = upstox_test_engine.submit_entry_order(
+            db,
+            "SIG-LIVE-TEST",
+            "NSE_FO|UPSTOX-TEST|NIFTY",
+            "NIFTY 25800 CE",
+            "CE",
+            25800.0,
+            "2026-12-17",
+            "1m",
+            "2026-12-12T09:31:00+05:30",
+            140.0,
+            35.0,
+        )
+        assert live_entry["status"] == "FILLED"
+        position = db.scalar(select(OpenPosition))
+        assert position is not None and position.mode == "LIVE"
+        existing_order_count = len(db.scalars(select(Order)).all())
+
+        blocked_close = paper_engine.close_position(
+            db,
+            live_entry["trade_id"],
+            "2026-12-12T09:32:00+05:30",
+            145.0,
+            60.0,
+            "Mode-mismatch regression test",
+        )
+        assert blocked_close["status"] == "BLOCKED_BROKER_MODE_MISMATCH"
+        assert db.scalar(select(OpenPosition)) is not None
+        assert len(db.scalars(select(Order)).all()) == existing_order_count
+
+        blocked_reconciliation = paper_engine.reconcile_positions(db)
+        assert blocked_reconciliation["status"] == "BLOCKED_BROKER_MODE_MISMATCH"
