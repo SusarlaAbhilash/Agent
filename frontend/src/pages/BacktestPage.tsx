@@ -327,10 +327,12 @@ const SectionView: React.FC<{
                 <th className="px-2.5 py-2">#</th>
                 <th className="px-2.5 py-2">Instrument</th>
                 <th className="px-2.5 py-2">Expiry</th>
-                <th className="px-2.5 py-2">Entry Time</th>
+                <th className="px-2.5 py-2">Entry Signal</th>
+                <th className="px-2.5 py-2">Entry Fill</th>
                 <th className="px-2.5 py-2">Entry Px</th>
                 <th className="px-2.5 py-2">Entry RSI</th>
-                <th className="px-2.5 py-2">Exit Time</th>
+                <th className="px-2.5 py-2">Exit Signal</th>
+                <th className="px-2.5 py-2">Exit Fill</th>
                 <th className="px-2.5 py-2">Exit Px</th>
                 <th className="px-2.5 py-2">Exit RSI</th>
                 <th className="px-2.5 py-2">Pts</th>
@@ -343,7 +345,7 @@ const SectionView: React.FC<{
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {filteredTrades.length === 0 ? (
                 <tr>
-                  <td colSpan={14} className="px-4 py-5 text-center text-slate-400">
+                  <td colSpan={16} className="px-4 py-5 text-center text-slate-400">
                     No trades match the current filter
                   </td>
                 </tr>
@@ -353,9 +355,11 @@ const SectionView: React.FC<{
                     <td className="px-2.5 py-1.5">{t.trade_number}</td>
                     <td className="px-2.5 py-1.5 font-sans font-medium">{t.trading_symbol}</td>
                     <td className="px-2.5 py-1.5">{t.expiry}</td>
+                    <td className="px-2.5 py-1.5" title={t.entry_signal_price == null ? "" : `Signal close ${t.entry_signal_price.toFixed(2)}`}>{t.entry_signal_timestamp ?? "—"}</td>
                     <td className="px-2.5 py-1.5">{t.entry_timestamp ?? "UNFILLED"}</td>
                     <td className="px-2.5 py-1.5">{t.entry_price != null ? t.entry_price.toFixed(2) : "—"}</td>
                     <td className="px-2.5 py-1.5">{t.entry_rsi.toFixed(2)}</td>
+                    <td className="px-2.5 py-1.5" title={t.exit_signal_price == null ? "" : `Signal close ${t.exit_signal_price.toFixed(2)}`}>{t.exit_signal_timestamp ?? "—"}</td>
                     <td className="px-2.5 py-1.5">{t.unfilled_entry ? "N/A" : t.exit_timestamp ?? "OPEN / UNRESOLVED"}</td>
                     <td className="px-2.5 py-1.5">{t.exit_price != null ? t.exit_price.toFixed(2) : "—"}</td>
                     <td className="px-2.5 py-1.5">{t.exit_rsi != null ? t.exit_rsi.toFixed(2) : "—"}</td>
