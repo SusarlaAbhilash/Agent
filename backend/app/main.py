@@ -562,17 +562,22 @@ def api_backtest_readiness(
 
 
 @app.get("/api/historical/dates")
-def api_historical_dates(db: Session = Depends(get_db)) -> list[str]:
-    # The calendar is anchored to actual NIFTY 50 spot sessions, not arbitrary
-    # option rows or unrelated derivative contracts in a legacy database.
-    return list(
-        db.scalars(
-            select(HistoricalCandle.trading_date)
-            .where(HistoricalCandle.instrument_key == UNDERLYING_KEY)
-            .distinct()
-            .order_by(HistoricalCandle.trading_date.desc())
-        ).all()
-    )
+def api_historical_dates(
+    include_options: bool = False,
+    db: Session = Depends(get_db),
+) -> list[str]:
+    # Built-in RSI backtests default to spot-backed sessions because NIFTY RSI
+    # is an entry confirmation. Single-instrument Pine tests may opt into dates
+    # where only NIFTY option candles exist.
+    query = select(HistoricalCandle.trading_date)
+    if include_options:
+        query = query.where(or_(
+            HistoricalCandle.instrument_key == UNDERLYING_KEY,
+            (HistoricalCandle.option_type.in_(["CE", "PE"]) & HistoricalCandle.trading_symbol.like("NIFTY %")),
+        ))
+    else:
+        query = query.where(HistoricalCandle.instrument_key == UNDERLYING_KEY)
+    return list(db.scalars(query.distinct().order_by(HistoricalCandle.trading_date.desc())).all())
 
 
 
