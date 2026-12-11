@@ -517,13 +517,29 @@ def api_run_backtest_range(req: BacktestRangeRequest, db: Session = Depends(get_
             skipped_dates.append({"trade_date": trade_date, "reason": f"No CE/PE contracts for expiry {expiry}"})
             continue
 
-        daily_results.append(run_backtest(
+        full_result = run_backtest(
             db=db, trade_date=trade_date, expiry=expiry,
             ce_strikes=ce_strikes, pe_strikes=pe_strikes,
             timeframe_mode=req.timeframe_mode, lots=req.lots,
             charges_per_order=req.charges_per_order,
             allow_incomplete_5m=req.allow_incomplete_5m, persist=True,
-        ))
+        )
+        # Keep range responses bounded: charts are loaded on demand through the
+        # single-day endpoint when the user opens a particular session.
+        daily_results.append({
+            "run_id": full_result["run_id"],
+            "trade_date": trade_date,
+            "expiry": expiry,
+            "ordered_timeframes": full_result["ordered_timeframes"],
+            "sections": {
+                tf: {
+                    "summary": section["summary"],
+                    "trades": section["trades"],
+                    "no_trade_reports": section["no_trade_reports"],
+                }
+                for tf, section in full_result["sections"].items()
+            },
+        })
 
     timeframes = ["1m", "5m"] if req.timeframe_mode == "both" else [req.timeframe_mode]
     return {
