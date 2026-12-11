@@ -579,7 +579,7 @@ def run_backtest(
             inst = resolve_historical_contract(db, trade_date, expiry, strike, "PE")
             if inst:
                 c_series, ver, ov = _load_candle_series_with_warmup(
-                    db, inst.instrument_key, trade_date, tf, ind_cfg=ind_cfg
+                    db, inst.instrument_key, trade_date, tf, ind_cfg=ind_cfg, include_overlays=include_overlays
                 )
                 if ver != "unknown":
                     source_data_version = ver
@@ -623,7 +623,7 @@ def run_backtest(
                     if opp_tuple is None:
                         opp_inst = resolve_historical_contract(db, trade_date, expiry, strike, "CE")
                         opp_candles = (
-                            _load_candle_series_with_warmup(db, opp_inst.instrument_key, trade_date, cur_tf, ind_cfg=ind_cfg)[0]
+                            _load_candle_series_with_warmup(db, opp_inst.instrument_key, trade_date, cur_tf, ind_cfg=ind_cfg, include_overlays=include_overlays)[0]
                             if opp_inst
                             else []
                         )
