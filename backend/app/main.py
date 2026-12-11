@@ -325,6 +325,38 @@ def api_historical_dates(db: Session = Depends(get_db)) -> list[str]:
     )
 
 
+
+@app.get("/api/historical/coverage")
+def api_historical_coverage(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Return actual imported NIFTY spot/option coverage by trading date."""
+    rows = db.execute(
+        select(
+            HistoricalCandle.trading_date,
+            func.count(HistoricalCandle.id).label("total_candles"),
+            func.sum(func.case((HistoricalCandle.instrument_key == UNDERLYING_KEY, 1), else_=0)).label("spot_candles"),
+            func.sum(func.case((HistoricalCandle.option_type.in_(["CE", "PE"]), 1), else_=0)).label("option_candles"),
+        )
+        .group_by(HistoricalCandle.trading_date)
+        .order_by(HistoricalCandle.trading_date.asc())
+    ).all()
+    days = [
+        {
+            "trading_date": row[0],
+            "total_candles": int(row[1] or 0),
+            "spot_candles": int(row[2] or 0),
+            "option_candles": int(row[3] or 0),
+        }
+        for row in rows
+    ]
+    return {
+        "trading_days": len(days),
+        "first_date": days[0]["trading_date"] if days else None,
+        "last_date": days[-1]["trading_date"] if days else None,
+        "total_1m_candles": sum(day["total_candles"] for day in days),
+        "days": days,
+    }
+
+
 @app.get("/api/historical/expiries")
 def api_historical_expiries(trade_date: str | None = None, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     if trade_date:
