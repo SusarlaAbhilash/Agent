@@ -30,11 +30,28 @@ from app.logging_config import get_logger
 logger = get_logger(__name__)
 
 
+def _assert_materialized_file(path: Path) -> None:
+    """Fail fast when Git LFS stored only a pointer instead of the actual dataset."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Historical data file not found: {path}")
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(256).decode("utf-8", errors="ignore")
+    except OSError as exc:
+        raise ValueError(f"Unable to read historical data file {path}: {exc}") from exc
+    if header.startswith("version https://git-lfs.github.com/spec/v1"):
+        raise ValueError(
+            f"{path.name} is a Git LFS pointer, not the actual historical dataset. "
+            "Run 'git lfs install' and 'git lfs pull' in the repository, or upload the "
+            "materialized CSV through Historical Data > Upload. Import was stopped to "
+            "prevent a false-success import with zero or partial candles."
+        )
+
+
 def inspect_historical_file(file_path: str | Path) -> dict[str, Any]:
     """Inspect file schema, columns, timestamp convention, and sample rows before importing."""
     path = Path(file_path)
-    if not path.exists():
-        raise FileNotFoundError(f"File not found: {path}")
+    _assert_materialized_file(path)
 
     ext = path.suffix.lower()
     if ext == ".csv":
@@ -228,6 +245,7 @@ def import_manifest_and_mapping(
 
 
 def _read_dataframe_chunks(path: Path, chunksize: int = 100_000):
+    _assert_materialized_file(path)
     ext = path.suffix.lower()
     if ext == ".csv":
         yield from pd.read_csv(path, chunksize=chunksize, low_memory=False)
