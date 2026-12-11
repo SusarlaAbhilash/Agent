@@ -348,6 +348,7 @@ def _run_single_leg_backtest(
     saw_red_on_cross = False
     saw_opp_above_60 = False
     saw_opp_missing = False
+    saw_nifty_not_recovered = False
 
     for index, candle in enumerate(candles):
         epoch = int(candle["epoch_sec"])
@@ -423,6 +424,8 @@ def _run_single_leg_backtest(
 
         if entry_eval.cross_up_30:
             saw_cross_above_30 = True
+            if "NIFTY spot RSI did not recover" in entry_eval.reason or "NIFTY spot RSI is missing" in entry_eval.reason:
+                saw_nifty_not_recovered = True
             if not entry_eval.is_green:
                 saw_red_on_cross = True
             elif entry_eval.opposite_missing:
@@ -518,7 +521,9 @@ def _run_single_leg_backtest(
         elif saw_opp_above_60:
             no_trade_reason = "Opposite-option RSI was above 60"
         elif saw_opp_missing:
-            no_trade_reason = "Required opposite RSI was unavailable"
+            no_trade_reason = "Required PE filter RSI was unavailable"
+        elif saw_nifty_not_recovered:
+            no_trade_reason = "NIFTY spot RSI did not recover above 30 on the same CE signal timestamp"
         elif saw_red_on_cross:
             no_trade_reason = "RSI crossed above 30, but the candle was red"
         else:
