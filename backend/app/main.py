@@ -98,6 +98,18 @@ class BacktestRequest(BaseModel):
     charges_per_order: float = 20.0
     allow_incomplete_5m: bool = False
 
+class BacktestRangeRequest(BaseModel):
+    start_date: str
+    end_date: str
+    expiry: str | None = None
+    ce_strikes: list[float] = Field(default_factory=list)
+    pe_strikes: list[float] = Field(default_factory=list)
+    all_strikes: bool = True
+    timeframe_mode: str = "both"
+    lots: int = 1
+    charges_per_order: float = 20.0
+    allow_incomplete_5m: bool = False
+
 
 class SettingsUpdateRequest(BaseModel):
     paper_trading: bool | None = None
@@ -394,6 +406,94 @@ def api_run_backtest(req: BacktestRequest, db: Session = Depends(get_db)) -> dic
     cache_service.set_json(f"backtest:{result['run_id']}", result, ttl_seconds=3600)
     return result
 
+
+
+@app.post("/api/backtest/run-range")
+def api_run_backtest_range(req: BacktestRangeRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Run one independently resolved historical backtest for every available trading date in range."""
+    from datetime import date as date_type
+
+    try:
+        start = date_type.fromisoformat(req.start_date)
+        end = date_type.fromisoformat(req.end_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Dates must use YYYY-MM-DD format") from exc
+    if end < start:
+        raise HTTPException(status_code=400, detail="end_date must be on or after start_date")
+    if req.timeframe_mode not in {"1m", "5m", "both"}:
+        raise HTTPException(status_code=400, detail="timeframe_mode must be 1m, 5m, or both")
+    if req.lots < 1:
+        raise HTTPException(status_code=400, detail="lots must be at least 1")
+
+    dates = db.scalars(
+        select(HistoricalCandle.trading_date)
+        .where(HistoricalCandle.trading_date >= req.start_date)
+        .where(HistoricalCandle.trading_date <= req.end_date)
+        .where(HistoricalCandle.instrument_key == UNDERLYING_KEY)
+        .distinct()
+        .order_by(HistoricalCandle.trading_date.asc())
+    ).all()
+    if not dates:
+        raise HTTPException(status_code=404, detail="No NIFTY spot candles exist in the requested date range")
+
+    daily_results: list[dict[str, Any]] = []
+    skipped_dates: list[dict[str, str]] = []
+    for trade_date in dates:
+        expiry = req.expiry
+        if not expiry:
+            mapped = db.scalars(
+                select(DailyAtmMapping.expiry)
+                .where(DailyAtmMapping.trade_date == trade_date)
+                .where(DailyAtmMapping.expiry >= trade_date)
+                .order_by(DailyAtmMapping.expiry.asc())
+            ).all()
+            if mapped:
+                expiry = mapped[0]
+            else:
+                expiry = db.scalar(
+                    select(HistoricalCandle.expiry)
+                    .where(HistoricalCandle.trading_date == trade_date)
+                    .where(HistoricalCandle.expiry.is_not(None))
+                    .where(HistoricalCandle.expiry >= trade_date)
+                    .order_by(HistoricalCandle.expiry.asc())
+                    .limit(1)
+                )
+        if not expiry:
+            skipped_dates.append({"trade_date": trade_date, "reason": "No expiry mapping or option candles"})
+            continue
+
+        ce_strikes = list(req.ce_strikes)
+        pe_strikes = list(req.pe_strikes)
+        if req.all_strikes:
+            available = api_historical_strikes(trade_date, expiry, db)
+            ce_strikes, pe_strikes = available["ce_strikes"], available["pe_strikes"]
+        if not ce_strikes and not pe_strikes:
+            skipped_dates.append({"trade_date": trade_date, "reason": f"No CE/PE contracts for expiry {expiry}"})
+            continue
+
+        daily_results.append(run_backtest(
+            db=db, trade_date=trade_date, expiry=expiry,
+            ce_strikes=ce_strikes, pe_strikes=pe_strikes,
+            timeframe_mode=req.timeframe_mode, lots=req.lots,
+            charges_per_order=req.charges_per_order,
+            allow_incomplete_5m=req.allow_incomplete_5m, persist=True,
+        ))
+
+    timeframes = ["1m", "5m"] if req.timeframe_mode == "both" else [req.timeframe_mode]
+    return {
+        "start_date": req.start_date, "end_date": req.end_date,
+        "requested_trading_days": len(dates),
+        "completed_trading_days": len(daily_results),
+        "skipped_dates": skipped_dates,
+        "daily_results": daily_results,
+        "summary": {
+            tf: {
+                "trading_days": sum(1 for result in daily_results if tf in result["sections"]),
+                "trades": sum(len(result["sections"][tf]["trades"]) for result in daily_results if tf in result["sections"]),
+                "net_pnl": round(sum(result["sections"][tf]["summary"].get("net_pnl", 0.0) for result in daily_results if tf in result["sections"]), 2),
+            } for tf in timeframes
+        },
+    }
 
 @app.post("/api/backtest/export-csv")
 def api_export_backtest_csv(req: BacktestRequest, db: Session = Depends(get_db)) -> PlainTextResponse:
