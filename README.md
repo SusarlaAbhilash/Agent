@@ -22,7 +22,7 @@ A full-stack algorithmic trading, historical 1m-to-5m aggregation, backtesting, 
 - **Exit Condition**:
   - Own option RSI meets `prev_rsi < 60` and `curr_rsi >= 60` on the confirmed candle. Opposite option RSI never blocks an exit.
 - **Execution Model**:
-  - **Backtest**: Entry at signal candle close, exit at signal candle close.
+  - **Backtest**: Signals are confirmed at candle close; entry and exit fill at the next available candle open. A signal on the final available candle is not filled and is reported as unresolved/unfilled.
   - **Live/Paper**: Submits immediately upon candle confirmation and records actual fill price separately from signal candle close.
 
 ## One-Minute Source of Truth & Automatic 5-Minute Aggregation
