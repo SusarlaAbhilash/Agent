@@ -198,7 +198,7 @@ export const CustomPinePage: React.FC<{ theme: ThemeMode }> = ({ theme }) => {
 
   useEffect(() => {
     loadMeta();
-    api.getHistoricalDates().then((d) => {
+    api.getHistoricalDates(true).then((d) => {
       setDates(d);
       if (d.length > 0) {
         setStartDate(d[d.length - 1]);
