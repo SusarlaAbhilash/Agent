@@ -11,6 +11,7 @@ from app.config import IST, STRATEGY_VERSION
 from app.db.base import Base
 from app.db.models import ClosedTrade, OpenPosition, Order, StrategyConfiguration
 from app.live.execution_engine import ExecutionEngine
+from app.indicators.rsi import calculate_wilder_rsi
 from app.live.signal_engine import LiveSignalEngine
 from app.live.strike_selector import select_best_contract
 
@@ -258,3 +259,42 @@ def test_daily_capital_limit_counts_closed_trades():
 
         assert allowed is False
         assert reason.startswith("Daily capital limit")
+
+def test_live_rsi_history_seed_matches_wilder_for_1m_and_5m():
+    Session = _setup_db()
+    engine = LiveSignalEngine(execution_engine=ExecutionEngine(broker=PaperBrokerAdapter()))
+    start = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+    candles = []
+    closes = []
+
+    for index in range(80):
+        close = 100.0 + ((index % 9) * 0.7) - ((index % 4) * 0.2)
+        ts = (start + timedelta(minutes=index)).isoformat()
+        closes.append(close)
+        candles.append(
+            {
+                "instrument_key": "NSE_INDEX|Nifty 50",
+                "trading_symbol": "NIFTY 50",
+                "timestamp": ts,
+                "open": close - 0.2,
+                "high": close + 0.8,
+                "low": close - 0.7,
+                "close": close,
+                "volume": 0.0,
+                "oi": None,
+            }
+        )
+
+    engine.seed_instrument_history(candles)
+    series = engine.series_by_key["NSE_INDEX|Nifty 50"]
+    expected_1m = calculate_wilder_rsi(closes, period=14)[-1]
+    expected_5m_closes = closes[4::5]
+    expected_5m = calculate_wilder_rsi(expected_5m_closes, period=14)[-1]
+
+    assert len(series.candles_1m) == 80
+    assert len(series.candles_5m) == 16
+    assert series.rsi_1m.current_rsi == expected_1m
+    assert series.rsi_5m.current_rsi == expected_5m
+
+    engine.reset_series()
+    assert engine.series_by_key == {}
