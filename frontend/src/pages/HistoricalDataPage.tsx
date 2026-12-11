@@ -3,16 +3,16 @@ import { api } from "../api";
 
 export const HistoricalDataPage: React.FC = () => {
   const [spotPath, setSpotPath] = useState(
-    "c:\\Users\\susar\\Downloads\\Backtest\\output_1m\\NIFTY_spot_1m.csv"
+    "../historical_data/output_1m/NIFTY_spot_1m.csv"
   );
   const [optPath, setOptPath] = useState(
-    "c:\\Users\\susar\\Downloads\\Backtest\\output_1m\\NIFTY_options_ATM10_1m.csv"
+    "../historical_data/output_1m/NIFTY_options_ATM10_1m.csv"
   );
   const [manifestPath, setManifestPath] = useState(
-    "c:\\Users\\susar\\Downloads\\Backtest\\output_1m\\contract_manifest 1 min.csv"
+    "../historical_data/output_1m/contract_manifest 1 min.csv"
   );
   const [mappingPath, setMappingPath] = useState(
-    "c:\\Users\\susar\\Downloads\\Backtest\\output_1m\\daily_atm_mapping 1 min.csv"
+    "../historical_data/output_1m/daily_atm_mapping 1 min.csv"
   );
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
