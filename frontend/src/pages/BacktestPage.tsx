@@ -351,8 +351,8 @@ const SectionView: React.FC<{
                     <td className="px-2.5 py-1.5">{t.trade_number}</td>
                     <td className="px-2.5 py-1.5 font-sans font-medium">{t.trading_symbol}</td>
                     <td className="px-2.5 py-1.5">{t.expiry}</td>
-                    <td className="px-2.5 py-1.5">{t.entry_timestamp}</td>
-                    <td className="px-2.5 py-1.5">{t.entry_price.toFixed(2)}</td>
+                    <td className="px-2.5 py-1.5">{t.entry_timestamp ?? "UNFILLED"}</td>
+                    <td className="px-2.5 py-1.5">{t.entry_price != null ? t.entry_price.toFixed(2) : "—"}</td>
                     <td className="px-2.5 py-1.5">{t.entry_rsi.toFixed(2)}</td>
                     <td className="px-2.5 py-1.5">{t.exit_timestamp ?? "UNRESOLVED"}</td>
                     <td className="px-2.5 py-1.5">{t.exit_price != null ? t.exit_price.toFixed(2) : "—"}</td>
