@@ -705,8 +705,10 @@ def api_run_backtest_range(req: BacktestRangeRequest, db: Session = Depends(get_
             mapped = db.scalars(
                 select(DailyAtmMapping.expiry)
                 .where(DailyAtmMapping.trade_date == trade_date)
+                .where(DailyAtmMapping.expiry_role == "nearest")
+                .where(DailyAtmMapping.status == "ok")
                 .where(DailyAtmMapping.expiry >= trade_date)
-                .order_by(DailyAtmMapping.expiry.asc())
+                .order_by(DailyAtmMapping.days_to_expiry.asc(), DailyAtmMapping.expiry.asc())
             ).all()
             if mapped:
                 expiry = mapped[0]
