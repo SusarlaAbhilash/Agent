@@ -550,6 +550,9 @@ def import_1m_dataset(
         job.completed_at = datetime.now(IST)
         job.details_json = {
             "meta_counts": meta_counts,
+            "requested_period": {"start": start_date, "end": end_date},
+            "timestamp_convention": timestamp_convention,
+            "touched_dates": sorted(touched_dates),
             "touched_dates_count": len(touched_dates),
             "touched_instruments_count": len(touched_keys),
             "aggregation": agg_summary,
