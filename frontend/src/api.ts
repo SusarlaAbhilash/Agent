@@ -67,6 +67,7 @@ export const api = {
     return request<any>(`/api/historical/readiness?${params.toString()}`);
   },
   getHistoricalDates: () => request<string[]>("/api/historical/dates"),
+  getHistoricalCoverage: () => request<any>("/api/historical/coverage"),
   getHistoricalExpiries: (trade_date?: string) =>
     request<any[]>(`/api/historical/expiries${trade_date ? `?trade_date=${encodeURIComponent(trade_date)}` : ""}`),
   getHistoricalStrikes: (trade_date: string, expiry: string) =>
