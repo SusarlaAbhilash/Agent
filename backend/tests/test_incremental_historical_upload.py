@@ -128,8 +128,8 @@ def test_option_candle_without_instrument_key_is_rejected_not_misclassified_as_s
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     source = tmp_path / "option_missing_key.csv"
     source.write_text(
-        "timestamp,open,high,low,close,volume,option_type,strike_price,expiry,trading_symbol\\n"
-        "2026-12-02T09:15:00+05:30,100,101,99,100,10,CE,26000,2026-12-31,NIFTY 26000 CE 31 DEC 26\\n",
+        "timestamp,open,high,low,close,volume,option_type,strike_price,expiry,trading_symbol\n"
+        "2026-12-02T09:15:00+05:30,100,101,99,100,10,CE,26000,2026-12-31,NIFTY 26000 CE 31 DEC 26\n",
         encoding="utf-8",
     )
 
