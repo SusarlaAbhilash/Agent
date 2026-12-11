@@ -2,11 +2,11 @@
 
 ## 1. Overview & Trading Scope
 
-The **NIFTY RSI Options Trading Platform** is a deterministic, full-stack algorithmic trading, historical backtesting, manual chart verification, and custom Pine Script testing platform built exclusively for **NIFTY 50 Options Buying (`CE` and `PE`)**.
+The **NIFTY RSI Options Trading Platform** is a deterministic, full-stack algorithmic trading, historical backtesting, manual chart verification, and custom Pine Script testing platform built exclusively for **NIFTY 50 Call Options Buying (`CE` only; `PE` is a filter only)**.
 
 ### Enforced Trading Scope
 - **Allowed Underlying**: `NIFTY 50` (`NSE_INDEX|Nifty 50`)
-- **Allowed Instruments**: `NIFTY CE` and `NIFTY PE` options (`NSE_FO|...`)
+- **Allowed Instruments**: `NIFTY CE` options for execution; `NIFTY PE` is read-only confirmation/filter data and never opens a position (`NSE_FO|...`)
 - **Trading Style**: Options buying only (long calls / long puts)
 - **Strictly Excluded**: NIFTY futures (`NIFTY FUT`), stock futures, stock options, equity cash trading, and short selling (`strategy.short` when flat is rejected in both live/paper execution and the custom Pine sandbox)
 - **Default Execution Mode**: Paper Trading (`paper_trading = True`, `live_trading_enabled = False`). Live trading requires explicit user enablement in Settings.
@@ -87,8 +87,9 @@ The **NIFTY RSI Options Trading Platform** is a deterministic, full-stack algori
   1. `prev_rsi <= 30.0`
   2. `curr_rsi > 30.0`
   3. Green candle (`Close > Open`)
-  4. Opposite option (`PE` for `CE` entry; `CE` for `PE` entry) at the **exact same timestamp** has `RSI <= 60.0`. If opposite RSI is `> 60.0` or `None` (missing/stale), entry is **blocked** and the exact reason is recorded.
-- **Exit Condition** (own option only; opposite option RSI never blocks an exit):
+  4. PE RSI at the **exact same timestamp** has `RSI <= 60.0`. If PE RSI is `> 60.0` or `None` (missing/stale), the CE entry is **blocked** and the exact reason is recorded.
+  5. PE is never traded. Only CE positions are created; PE candles remain visible for manual confirmation.
+- **Exit Condition** (CE only; PE RSI never blocks an exit):
   - `prev_rsi < 60.0` and `curr_rsi >= 60.0` -> exit on that confirmed candle.
 - **Price Model**:
   - **Backtest**: Signals are confirmed at candle close and executed at the next available candle's `open`, avoiding same-close look-ahead. A final-candle signal without a following bar is explicitly marked unfilled; open positions without an exit fill remain unresolved. Signal timestamps/prices and execution timestamps/prices are stored separately.
