@@ -552,7 +552,8 @@ def api_run_backtest_range(req: BacktestRangeRequest, db: Session = Depends(get_
         "summary": {
             tf: {
                 "trading_days": sum(1 for result in daily_results if tf in result["sections"]),
-                "trades": sum(len(result["sections"][tf]["trades"]) for result in daily_results if tf in result["sections"]),
+                "trades": sum(result["sections"][tf]["summary"].get("total_trades", 0) for result in daily_results if tf in result["sections"]),
+                "unresolved_trades": sum(result["sections"][tf]["summary"].get("unresolved_trades", 0) for result in daily_results if tf in result["sections"]),
                 "net_pnl": round(sum(result["sections"][tf]["summary"].get("net_pnl", 0.0) for result in daily_results if tf in result["sections"]), 2),
             } for tf in timeframes
         },
