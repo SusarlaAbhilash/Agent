@@ -36,7 +36,6 @@ from app.db.models import (
     HistoricalCandle,
     HistoricalExpiry,
     IndicatorSetting,
-    Instrument,
     OpenPosition,
     Order,
     Signal,
