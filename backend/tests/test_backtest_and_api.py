@@ -12,7 +12,7 @@ from app.backtest.engine import _calculate_rsi_series, _compute_summary_stats, _
 from app.config import IST
 from app.data_pipeline.importer import import_1m_dataset
 from app.db.base import Base
-from app.db.models import HistoricalCandle, Instrument
+from app.db.models import BacktestResult, HistoricalCandle, Instrument
 from app.db.session import get_db
 from app.indicators.rsi import calculate_wilder_rsi
 from app.main import app
@@ -114,6 +114,21 @@ def test_import_backtest_both_no_lookahead_and_api(tmp_path: Path):
             assert exit_signal["close"] == trade["exit_signal_price"]
             assert exit_signal["rsi"] == trade["exit_rsi"]
             assert exit_candle["marker"] == "EXIT"
+
+        # Signal-candle and next-open fill timestamps/prices must survive persistence.
+        persisted = db.scalars(
+            select(BacktestResult)
+            .where(BacktestResult.run_id == bt["run_id"])
+            .where(BacktestResult.timeframe == "1m")
+        ).all()
+        assert len(persisted) == len(sec_1m["trades"])
+        persisted_by_key = {(item.option_type, item.strike_price): item for item in persisted}
+        for trade in sec_1m["trades"]:
+            saved = persisted_by_key[(trade["option_type"], trade["strike_price"])]
+            assert saved.entry_signal_timestamp == trade["entry_signal_timestamp"]
+            assert saved.entry_signal_price == trade["entry_signal_price"]
+            assert saved.exit_signal_timestamp == trade["exit_signal_timestamp"]
+            assert saved.exit_signal_price == trade["exit_signal_price"]
 
         # 5m section derived purely from 1m data
         assert len(sec_5m["nifty_chart"]["candles"]) == 20  # 100 mins = 20 complete 5m bars
