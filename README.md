@@ -35,6 +35,26 @@ A full-stack algorithmic trading, historical 1m-to-5m aggregation, backtesting, 
   - Missing 1m candles flag the 5m interval `is_complete = False` and exclude it from default strategy evaluation.
 - Automatic post-aggregation validation (`DataValidationReport`) verifies every 5m bar against its 1m source and reports `PASS`/`FAIL`.
 
+
+## Repository Historical Dataset (One Year)
+
+The repository includes the 1-minute NIFTY dataset report, spot candles, options candles, contract manifest, and daily ATM mapping under `historical_data/output_1m/`. The options file is stored with Git LFS (approximately 586 MB); the repository Git tree contains only its small pointer until the LFS object is downloaded.
+
+After cloning the repository, run:
+
+```bash
+git lfs install
+git lfs pull
+```
+
+Then start the application and open **Historical Data**. The **Repository Historical Dataset** panel displays the report's date coverage and file readiness. Choose **Import Full Repository Dataset** to import the spot/options candles with the manifest and daily ATM mapping. The report JSON, manifest CSV, and ATM mapping CSV are treated as metadata, not candle input. Futures CSV files are excluded.
+
+The checked-in report describes **2025-11-26 through 2026-11-25**, with 247 days having options coverage, 4,080,650 option candles, 3,210 contracts with candles, and zero reported download failures. The app independently reports the coverage actually present in its database after import.
+
+## Multi-Day Backtesting
+
+Open **Backtest** and use **Backtest From / Backtest To** followed by **Run All Trading Days**. Each trading date resolves its own nearest historical expiry from the imported daily mapping, then tests all CE/PE strikes available for that date. The result lists closed and unresolved trades by date; charts are loaded on demand for an individual date to keep the one-year response smaller. Dates without a verified expiry or available option contracts are listed separately rather than silently skipped.
+
 ## Running Locally
 
 ### Backend
