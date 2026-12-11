@@ -120,7 +120,12 @@ def execute_pine_on_candles(
     execution_model_used = "signal_candle_close" if process_on_close else "next_bar_open"
 
     commission_per_order = float(exec_cfg.get("charges_per_order", compiled.strategy_meta.get("commission_value", 0.0)))
-    slippage_ticks = float(exec_cfg.get("slippage", compiled.strategy_meta.get("slippage", 0.0)))
+    if exec_cfg.get("slippage") is None:
+        slippage_price = float(compiled.strategy_meta.get("slippage", 0.0)) * tick_size
+        slippage_source = "strategy_declared_ticks"
+    else:
+        slippage_price = float(exec_cfg["slippage"])
+        slippage_source = "ui_override_points"
     pyramiding = int(exec_cfg.get("pyramiding", compiled.strategy_meta.get("pyramiding", 0)))
     if pyramiding != 0:
         raise PineRuntimeError(
@@ -190,7 +195,7 @@ def execute_pine_on_candles(
         nonlocal open_position
         if open_position is not None and pyramiding <= 0:
             return
-        px = fill_px + slippage_ticks
+        px = fill_px + slippage_price
         if open_position is None:
             open_position = {
                 "id": order["id"],
@@ -217,7 +222,7 @@ def execute_pine_on_candles(
         nonlocal open_position, equity, closed_trades_count
         if open_position is None:
             return
-        px = max(0.05, fill_px - slippage_ticks)
+        px = max(tick_size, fill_px - slippage_price)
         qty = open_position["quantity"]
         pts = px - open_position["entry_price"]
         gross = pts * qty
@@ -1108,7 +1113,8 @@ def execute_pine_on_candles(
         "execution_assumptions": {
             "execution_model": execution_model_used,
             "commission_per_order": commission_per_order,
-            "slippage": slippage_ticks,
+            "slippage": slippage_price,
+            "slippage_source": slippage_source,
             "pyramiding": pyramiding,
             "lot_size": lot_size,
             "tick_size": tick_size,
