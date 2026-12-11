@@ -121,3 +121,32 @@ def test_candle_end_upload_convention_shifts_to_candle_start(tmp_path: Path):
         assert first_candle.timestamp == "2026-12-02T09:15:00+05:30"
 
     engine.dispose()
+
+def test_option_candle_without_instrument_key_is_rejected_not_misclassified_as_spot(tmp_path: Path):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'missing_key.db').as_posix()}", future=True)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    source = tmp_path / "option_missing_key.csv"
+    source.write_text(
+        "timestamp,open,high,low,close,volume,option_type,strike_price,expiry,trading_symbol\\n"
+        "2026-12-02T09:15:00+05:30,100,101,99,100,10,CE,26000,2026-12-31,NIFTY 26000 CE 31 DEC 26\\n",
+        encoding="utf-8",
+    )
+
+    with Session() as db:
+        result = import_1m_dataset(db, file_paths=[source], job_id="imp_missing_option_key")
+        assert result["records_inserted"] == 0
+        assert result["records_invalid"] == 1
+        assert db.scalar(select(func.count(HistoricalCandle.id))) == 0
+
+    engine.dispose()
+
+
+def test_upstox_json_requires_explicit_instrument_metadata():
+    import pytest
+
+    from app.data_pipeline.importer import _extract_json_rows
+
+    payload = {"status": "success", "data": {"candles": [["2026-12-02T09:15:00+05:30", 100, 101, 99, 100, 10, 500] ]}}
+    with pytest.raises(ValueError, match="missing instrument_key metadata"):
+        _extract_json_rows(payload)
