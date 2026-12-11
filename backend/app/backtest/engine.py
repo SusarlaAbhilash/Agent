@@ -721,6 +721,7 @@ def run_backtest(
             leg_trades, annotated, reason = _run_single_leg_backtest(
                 candles=candles,
                 opp_rsi_by_epoch=opp_map,
+                nifty_rsi_by_epoch=nifty_rsi_by_epoch,
                 instrument=inst,
                 trade_date=trade_date,
                 timeframe=tf,
