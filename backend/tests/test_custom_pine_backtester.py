@@ -370,7 +370,7 @@ if strategy.position_size > 0
         (100.0, 100.1, 99.9, 100.0),   # queue market entry
         (100.0, 100.1, 99.9, 100.0),   # fill; configure 0.50 activation / 0.20 trail
         (100.1, 100.8, 100.4, 100.7),  # low first, activation at high; trail starts next bar
-        (100.7, 100.9, 100.6, 100.8),  # ratchet to 100.7; current low is above prior 100.6
+        (100.7, 100.9, 100.65, 100.8), # ratchet to 100.7; current low is above prior 100.6
         (100.8, 100.9, 100.65, 100.7), # existing 100.7 trail is touched
     ]
     candles = [
@@ -396,3 +396,28 @@ if strategy.position_size > 0
     assert trade["exit_price"] == 100.7
     assert "Trailing Stop" in trade["exit_reason"]
     assert result["execution_assumptions"]["trailing_stop_model"] == "OHLC-path approximation; no tick-level data"
+
+
+
+def test_pine_pyramiding_is_rejected_instead_of_silently_under_simulated():
+    source = """//@version=5
+strategy("Unsupported Pyramiding", pyramiding=2)
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    ts = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+    candles = [{
+        "timestamp": ts.isoformat(),
+        "epoch_sec": int(ts.timestamp()),
+        "trading_date": ts.date().isoformat(),
+        "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+        "volume": 1000.0, "oi": None,
+    }]
+
+    try:
+        execute_pine_on_candles(compiled=compiled, candles=candles)
+    except Exception as exc:
+        assert "Pyramiding is not supported" in str(exc)
+    else:
+        raise AssertionError("Pyramiding must fail explicitly in the single-position runtime.")
