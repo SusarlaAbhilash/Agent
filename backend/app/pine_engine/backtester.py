@@ -315,13 +315,29 @@ def run_custom_pine_backtest(
             continue
 
         try:
-            exec_out = execute_pine_on_candles(
-                compiled=compiled,
-                candles=all_candles,
-                user_inputs=user_inputs,
-                instrument_meta=inst_meta,
-                execution_settings=execution_settings,
+            first_test_bar = next(
+                (bar for bar in all_candles if bar["trading_date"] >= start_date),
+                None,
             )
+            if first_test_bar is None:
+                exec_out = {
+                    "trades": [],
+                    "bars": [],
+                    "plots": [],
+                    "markers": [],
+                    "diagnostics": all_diags,
+                    "execution_assumptions": {},
+                    "no_trade_reason": "No source candles exist inside the requested date range",
+                }
+            else:
+                exec_out = execute_pine_on_candles(
+                    compiled=compiled,
+                    candles=all_candles,
+                    user_inputs=user_inputs,
+                    instrument_meta=inst_meta,
+                    execution_settings=execution_settings,
+                    trade_start_epoch=int(first_test_bar["epoch_sec"]),
+                )
         except PineRuntimeError as exc:
             err_diag = {"severity": "error", "line": 1, "column": 1, "message": str(exc)}
             all_diags.append(err_diag)
