@@ -5,11 +5,12 @@ import json
 import shutil
 import threading
 import uuid
+from datetime import date
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -225,7 +226,22 @@ def _classify_historical_uploads(paths: list[Path]) -> tuple[list[Path], Path | 
 async def api_upload_historical(
     background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
+    start_date: str | None = Form(default=None),
+    end_date: str | None = Form(default=None),
+    timestamp_convention: Literal["candle_start", "candle_end"] = Form(default="candle_start"),
 ) -> dict[str, Any]:
+    start_date = start_date or None
+    end_date = end_date or None
+    try:
+        parsed_start = date.fromisoformat(start_date) if start_date else None
+        parsed_end = date.fromisoformat(end_date) if end_date else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Dates must use YYYY-MM-DD format.") from exc
+    if parsed_start and parsed_end and parsed_start > parsed_end:
+        raise HTTPException(status_code=400, detail="Start date must be on or before end date.")
+    if not files:
+        raise HTTPException(status_code=400, detail="Select at least one historical candle file.")
+
     settings = get_settings()
     upload_dir = settings.data_dir / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -263,6 +279,7 @@ async def api_upload_historical(
     data_paths = [str(path) for path in candle_files]
     manifest_arg = str(manifest_path) if manifest_path else None
     mapping_arg = str(mapping_path) if mapping_path else None
+    import_job_id = f"imp_{uuid.uuid4().hex[:12]}"
 
     def _run_upload_import() -> None:
         factory = get_session_factory()
@@ -272,17 +289,27 @@ async def api_upload_historical(
                 file_paths=data_paths,
                 manifest_path=manifest_arg,
                 atm_mapping_path=mapping_arg,
+                start_date=start_date,
+                end_date=end_date,
+                timestamp_convention=timestamp_convention,
+                job_id=import_job_id,
             )
 
     background_tasks.add_task(_run_upload_import)
     return {
         "status": "ACCEPTED",
+        "job_id": import_job_id,
+        "start_date": start_date,
+        "end_date": end_date,
+        "timestamp_convention": timestamp_convention,
         "files": [str(path) for path in saved_paths],
         "candle_files": [path.name for path in candle_files],
         "manifest_file": manifest_path.name if manifest_path else None,
         "mapping_file": mapping_path.name if mapping_path else None,
         "ignored_files": ignored_files,
-        "message": "Candle files will be imported; manifest and daily ATM mapping will be loaded as metadata.",
+        "storage_directory": str(upload_dir),
+        "append_only": True,
+        "message": "Uploaded source files are retained in DATA_DIR/uploads. New one-minute candles are appended; existing instrument/timestamp records are skipped as duplicates. Five-minute candles are rebuilt for affected dates and instruments.",
     }
 
 
