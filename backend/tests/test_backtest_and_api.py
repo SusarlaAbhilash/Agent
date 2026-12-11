@@ -30,8 +30,8 @@ def _build_deterministic_csvs(tmp_path: Path):
         + [163.0, 168.0, 173.0, 178.0, 184.0, 190.0, 196.0, 203.0, 210.0, 218.0, 226.0, 235.0]
         + [234.0 - (i % 3) for i in range(70)]
     )
-    # PE closes steady around 150 -> RSI stays ~50 (<= 60)
-    pe_closes = [150.0 + (0.5 if i % 2 == 0 else -0.4) for i in range(100)]
+    # PE independently follows the same oversold/recovery pattern so both legs can trade.
+    pe_closes = [150.0 + (value - 200.0) for value in ce_closes]
 
     for i in range(100):
         ts = (start + timedelta(minutes=i)).isoformat()
@@ -47,7 +47,7 @@ def _build_deterministic_csvs(tmp_path: Path):
         )
 
         pe_c = pe_closes[i]
-        pe_o = pe_c - 0.3
+        pe_o = pe_c - 2.0 if i >= 18 else pe_c + 1.0
         opt_rows.append(
             f"{ts},{pe_o},{pe_c + 1},{pe_o - 1},{pe_c},900,{40000 + i * 50},25800.0,PE,2025-12-02,NIFTY 25800 PE 02 DEC 25,NSE_FO|46702|02-12-2025,75,True"
         )
@@ -91,24 +91,28 @@ def test_import_backtest_both_no_lookahead_and_api(tmp_path: Path):
         sec_1m = bt["sections"]["1m"]
         sec_5m = bt["sections"]["5m"]
 
-        # CE should have generated at least 1 trade on 1m
-        assert len(sec_1m["trades"]) >= 1
-        t0 = sec_1m["trades"][0]
-        assert t0["option_type"] == "CE"
-        assert t0["entry_rsi"] > 30.0
-        assert t0["exit_rsi"] >= 60.0
+        # Both CE and PE may independently generate long-option trades.
+        assert {trade["option_type"] for trade in sec_1m["trades"]} == {"CE", "PE"}
+        for trade in sec_1m["trades"]:
+            assert trade["entry_rsi"] > 30.0
+            assert trade["exit_rsi"] >= 60.0
+            leg_key = "ce_charts" if trade["option_type"] == "CE" else "pe_charts"
+            leg_candles = sec_1m[leg_key]["25800"]["candles"]
 
-        # Signals are confirmed at candle close and filled at the next candle open.
-        ce_candles_1m = sec_1m["ce_charts"]["25800"]["candles"]
-        entry_candle = next(c for c in ce_candles_1m if c["timestamp"] == t0["entry_timestamp"])
-        entry_signal = next(c for c in ce_candles_1m if c["timestamp"] == t0["entry_signal_timestamp"])
-        assert entry_candle["open"] == t0["entry_price"]
-        assert entry_signal["close"] == t0["entry_signal_price"]
-        assert entry_candle["marker"] == "ENTRY"
-        assert entry_signal["entry_allowed"] is True
+            # Signals are confirmed at candle close and filled at the next candle open.
+            entry_candle = next(c for c in leg_candles if c["timestamp"] == trade["entry_timestamp"])
+            entry_signal = next(c for c in leg_candles if c["timestamp"] == trade["entry_signal_timestamp"])
+            assert entry_candle["open"] == trade["entry_price"]
+            assert entry_signal["close"] == trade["entry_signal_price"]
+            assert entry_candle["marker"] == "ENTRY"
+            assert entry_signal["entry_allowed"] is True
 
-        # PE produced no trade -> explicit no-trade message present
-        assert any(r["option_type"] == "PE" for r in sec_1m["no_trade_reports"])
+            exit_candle = next(c for c in leg_candles if c["timestamp"] == trade["exit_timestamp"])
+            exit_signal = next(c for c in leg_candles if c["timestamp"] == trade["exit_signal_timestamp"])
+            assert exit_candle["open"] == trade["exit_price"]
+            assert exit_signal["close"] == trade["exit_signal_price"]
+            assert exit_signal["rsi"] == trade["exit_rsi"]
+            assert exit_candle["marker"] == "EXIT"
 
         # 5m section derived purely from 1m data
         assert len(sec_5m["nifty_chart"]["candles"]) == 20  # 100 mins = 20 complete 5m bars
