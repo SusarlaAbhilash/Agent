@@ -447,6 +447,7 @@ def _run_single_leg_backtest(
             "exit_reason": exit_eval.reason,
             "marker": marker,
             "execution_note": execution_note,
+            "execution_price": float(candle["open"]) if marker in {"ENTRY", "EXIT"} else None,
             "entry_signal_pending": pending_entry is not None,
             "exit_signal_pending": pending_exit is not None,
         })
@@ -727,7 +728,7 @@ def run_backtest(
         tf_trades.sort(key=lambda t: (t["entry_epoch"], t["option_type"], t["strike_price"]))
         for idx, t in enumerate(tf_trades, start=1):
             t["trade_number"] = idx
-            if persist:
+            if persist and t.get("entry_timestamp") is not None and t.get("entry_price") is not None:
                 all_db_results.append(
                     BacktestResult(
                         run_id=run_id,
