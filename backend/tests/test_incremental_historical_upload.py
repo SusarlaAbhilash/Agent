@@ -9,7 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config import IST
 from app.data_pipeline.importer import import_1m_dataset
 from app.db.base import Base
-from app.db.models import DataImportJob, GeneratedFiveMinCandle, HistoricalCandle
+from app.db.models import DataImportJob, GeneratedFiveMinCandle, HistoricalCandle, HistoricalExpiry, Instrument
 
 
 def _write_spot_csv(path: Path, trading_dates: list[str]) -> Path:
