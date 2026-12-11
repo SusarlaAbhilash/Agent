@@ -862,6 +862,16 @@ def execute_pine_on_candles(
                 ]
                 return max(candidates) if candidates else None
 
+            def _stop_reason(stop_price: float) -> str:
+                assert open_position is not None
+                static_value = open_position.get("stop_price")
+                trail_value = open_position.get("trail_stop_price") if open_position.get("trail_active") else None
+                if trail_value is not None and (
+                    static_value is None or float(trail_value) >= float(static_value)
+                ):
+                    return "Trailing Stop"
+                return "Stop Loss"
+
             def _update_trailing_stop(best_price: float) -> float:
                 assert open_position is not None
                 prior_best = open_position.get("trail_best_price")
@@ -882,7 +892,7 @@ def execute_pine_on_candles(
             )
             if gap_stop is not None and o <= gap_stop:
                 _fill_exit(
-                    f"{open_position.get('exit_comment', 'Stop Loss')} @ {o:.2f}",
+                    f"{_stop_reason(gap_stop)}: {open_position.get('exit_comment', 'Stop Loss')} @ {o:.2f}",
                     bar["timestamp"], bar["timestamp"], bar, i, o,
                 )
             elif target_price is not None and o >= float(target_price):
@@ -929,7 +939,7 @@ def execute_pine_on_candles(
                         stop_after_high = _combined_stop()
                         if stop_after_high is not None and l <= stop_after_high:
                             _fill_exit(
-                                f"{open_position.get('exit_comment', 'Trailing Stop' if open_position.get('trail_active') else 'Stop Loss')} @ {stop_after_high:.2f}",
+                                f"{_stop_reason(stop_after_high)}: {open_position.get('exit_comment', 'Stop Loss')} @ {stop_after_high:.2f}",
                                 bar["timestamp"], bar["timestamp"], bar, i, stop_after_high,
                             )
                         elif stop_after_high is None and static_stop is not None and l <= float(static_stop):
@@ -942,7 +952,7 @@ def execute_pine_on_candles(
                     stop_before_high = _combined_stop()
                     if stop_before_high is not None and l <= stop_before_high:
                         _fill_exit(
-                            f"{open_position.get('exit_comment', 'Trailing Stop' if trail_active_at_open else 'Stop Loss')} @ {stop_before_high:.2f}",
+                            f"{_stop_reason(stop_before_high)}: {open_position.get('exit_comment', 'Stop Loss')} @ {stop_before_high:.2f}",
                             bar["timestamp"], bar["timestamp"], bar, i, stop_before_high,
                         )
                     elif open_position is not None and target_price is not None and h >= float(target_price):
