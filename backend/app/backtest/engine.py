@@ -569,14 +569,18 @@ def _run_single_leg_backtest(
 
     no_trade_reason: str | None = None
     if not trades:
+        opposite_option_type = "PE" if instrument.option_type == "CE" else "CE"
         if not saw_cross_above_30:
             no_trade_reason = "RSI never crossed above 30"
         elif saw_opp_above_60:
             no_trade_reason = "Opposite-option RSI was above 60"
         elif saw_opp_missing:
-            no_trade_reason = "Required PE filter RSI was unavailable"
+            no_trade_reason = f"Required {opposite_option_type} filter RSI was unavailable"
         elif saw_nifty_not_recovered:
-            no_trade_reason = "NIFTY spot RSI did not recover above 30 on the same CE signal timestamp"
+            no_trade_reason = (
+                f"NIFTY spot RSI did not recover above 30 on the same "
+                f"{instrument.option_type} signal timestamp"
+            )
         elif saw_red_on_cross:
             no_trade_reason = "RSI crossed above 30, but the candle was red"
         else:
