@@ -121,8 +121,14 @@ def _load_candle_series_with_warmup(
         )
         cp_bars, lux_bars = cp["bars"], lux["bars"]
     else:
-        cp = {"bars": [{} for _ in rows], "boxes": [], "markers": [], "events": [], "attribution": None}
-        lux = {"bars": [{} for _ in rows], "resistance_segments": [], "support_segments": [], "markers": [], "events": [], "attribution": None}
+        cp = {
+            "bars": [{"delta_volume": 0.0, "support_level": None, "resistance_level": None} for _ in rows],
+            "boxes": [], "markers": [], "events": [], "attribution": None,
+        }
+        lux = {
+            "bars": [{"support": None, "resistance": None, "osc": None} for _ in rows],
+            "resistance_segments": [], "support_segments": [], "markers": [], "events": [], "attribution": None,
+        }
         cp_bars, lux_bars = cp["bars"], lux["bars"]
 
     day_candles: list[dict[str, Any]] = []
