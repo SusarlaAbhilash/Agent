@@ -483,3 +483,102 @@ if bar_index == 1
         assert "Partial strategy.close qty_percent is not supported" in str(exc)
     else:
         raise AssertionError("Partial strategy.close must fail explicitly in the single-position runtime.")
+
+
+
+def test_explicit_pine_qty_is_contract_count_and_converts_using_historical_lot_size():
+    source = """//@version=5
+strategy("Explicit Quantity", process_orders_on_close=true)
+if bar_index == 0
+    strategy.entry("L", strategy.long, qty=2)
+if bar_index == 1
+    strategy.close("L")
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    times = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(2)]
+    candles = [
+        {
+            "timestamp": ts.isoformat(), "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts in times
+    ]
+    result = execute_pine_on_candles(
+        compiled=compiled,
+        candles=candles,
+        instrument_meta={"lot_size": 65},
+        execution_settings={"lots": 1},
+    )
+
+    assert len(result["trades"]) == 1
+    assert result["trades"][0]["quantity"] == 130
+
+
+def test_pine_strategy_slippage_is_converted_from_ticks_when_ui_override_is_blank():
+    source = """//@version=5
+strategy("Declared Slippage", slippage=2)
+if bar_index == 0
+    strategy.entry("L", strategy.long)
+if bar_index == 1
+    strategy.close("L")
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    times = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(3)]
+    prices = [
+        (100.0, 100.2, 99.8, 100.0),
+        (101.0, 102.0, 100.0, 101.0),
+        (102.0, 103.0, 101.0, 102.0),
+    ]
+    candles = [
+        {
+            "timestamp": ts.isoformat(), "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": o, "high": h, "low": low, "close": close,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts, (o, h, low, close) in zip(times, prices)
+    ]
+    result = execute_pine_on_candles(
+        compiled=compiled,
+        candles=candles,
+        instrument_meta={"lot_size": 65, "tick_size": 0.05},
+        execution_settings={"lots": 0, "slippage": None},
+    )
+
+    assert len(result["trades"]) == 1
+    trade = result["trades"][0]
+    assert trade["entry_price"] == 101.1
+    assert trade["exit_price"] == 101.9
+    assert result["execution_assumptions"]["slippage"] == 0.1
+    assert result["execution_assumptions"]["slippage_source"] == "strategy_declared_ticks"
+
+
+def test_unsupported_pine_default_qty_type_requires_explicit_lots_override():
+    source = """//@version=5
+strategy("Cash Quantity", default_qty_type=strategy.cash, default_qty_value=10000)
+if bar_index == 0
+    strategy.entry("L", strategy.long)
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    ts = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+    candles = [{
+        "timestamp": ts.isoformat(), "epoch_sec": int(ts.timestamp()),
+        "trading_date": ts.date().isoformat(),
+        "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+        "volume": 1000.0, "oi": None,
+    }]
+
+    try:
+        execute_pine_on_candles(compiled=compiled, candles=candles, instrument_meta={"lot_size": 65})
+    except Exception as exc:
+        assert "default_qty_type=strategy.cash is not supported" in str(exc)
+    else:
+        raise AssertionError("Unsupported cash sizing must not be silently treated as fixed lots.")
