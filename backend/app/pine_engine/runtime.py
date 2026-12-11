@@ -361,8 +361,8 @@ def execute_pine_on_candles(
             if node.op == "==":
                 return False if (_is_na(left_value) or _is_na(right_value)) else left_value == right_value
             if node.op == "!=":
-                return True if (_is_na(l) or _is_na(r)) else left_value != right_value
-            if _is_na(l) or _is_na(r):
+                return True if (_is_na(left_value) or _is_na(right_value)) else left_value != right_value
+            if _is_na(left_value) or _is_na(right_value):
                 return False if node.op in {"<", "<=", ">", ">="} else None
             lf, rf = float(left_value), float(right_value)
             if node.op == "+":
@@ -526,7 +526,7 @@ def execute_pine_on_candles(
                     return _rsi_from_avgs(st["avg_g"], st["avg_l"])
                 return None
             st["avg_g"] = ((st["avg_g"] * (length - 1)) + g) / length
-            st["avg_l"] = ((st["avg_l"] * (length - 1)) + l) / length
+            st["avg_l"] = ((st["avg_l"] * (length - 1)) + loss_value) / length
             return _rsi_from_avgs(st["avg_g"], st["avg_l"])
 
         if fn in {"ta.highest", "highest"}:
@@ -551,9 +551,9 @@ def execute_pine_on_candles(
         if fn in {"ta.atr", "atr"}:
             args = _get_args_dict(node, ["length"], bar_idx, cur_bar)
             length = max(1, int(args.get("length") or 14))
-            h, l = float(cur_bar["high"]), float(cur_bar["low"])
+            high, low = float(cur_bar["high"]), float(cur_bar["low"])
             pc = builtin_series["close"][-2] if len(builtin_series["close"]) >= 2 else None
-            tr_val = (h - l) if pc is None else max(h - l, abs(h - pc), abs(l - pc))
+            tr_val = (high - low) if pc is None else max(high - low, abs(high - pc), abs(low - pc))
             st = ta_store.rma_state.setdefault(site_id, {"buf": [], "rma": None})
             if st["rma"] is None:
                 st["buf"].append(tr_val)
@@ -827,7 +827,7 @@ def execute_pine_on_candles(
         v = float(bar.get("volume") or 0.0)
         builtin_series["open"].append(o)
         builtin_series["high"].append(h)
-        builtin_series["low"].append(l)
+        builtin_series["low"].append(low)
         builtin_series["close"].append(c)
         builtin_series["volume"].append(v)
         builtin_series["hl2"].append((h + low) / 2.0)
@@ -867,7 +867,7 @@ def execute_pine_on_candles(
             trail_active_at_open = bool(open_position.get("trail_active"))
             previous_trail_stop = open_position.get("trail_stop_price")
             activation_price = open_position.get("trail_activation_price")
-            high_first = abs(o - h) < abs(o - l)
+            high_first = abs(o - h) < abs(o - low)
 
             def _combined_stop() -> float | None:
                 candidates = [
@@ -955,12 +955,12 @@ def execute_pine_on_candles(
                             else:
                                 _update_trailing_stop(h)
                         stop_after_high = _combined_stop()
-                        if stop_after_high is not None and l <= stop_after_high:
+                        if stop_after_high is not None and low <= stop_after_high:
                             _fill_exit(
                                 f"{_stop_reason(stop_after_high)}: {open_position.get('exit_comment', 'Stop Loss')} @ {stop_after_high:.2f}",
                                 bar["timestamp"], bar["timestamp"], bar, i, stop_after_high,
                             )
-                        elif stop_after_high is None and static_stop is not None and l <= float(static_stop):
+                        elif stop_after_high is None and static_stop is not None and low <= float(static_stop):
                             _fill_exit(
                                 f"{open_position.get('exit_comment', 'Stop Loss')} @ {float(static_stop):.2f}",
                                 bar["timestamp"], bar["timestamp"], bar, i, float(static_stop),
@@ -968,7 +968,7 @@ def execute_pine_on_candles(
                 else:
                     # Low-first path: apply stops already active before the high.
                     stop_before_high = _combined_stop()
-                    if stop_before_high is not None and l <= stop_before_high:
+                    if stop_before_high is not None and low <= stop_before_high:
                         _fill_exit(
                             f"{_stop_reason(stop_before_high)}: {open_position.get('exit_comment', 'Stop Loss')} @ {stop_before_high:.2f}",
                             bar["timestamp"], bar["timestamp"], bar, i, stop_before_high,
@@ -1052,7 +1052,7 @@ def execute_pine_on_candles(
                 "epoch_sec": bar["epoch_sec"],
                 "open": o,
                 "high": h,
-                "low": l,
+                "low": low,
                 "close": c,
                 "volume": v,
                 "indicators": {
