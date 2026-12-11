@@ -286,6 +286,123 @@ async def api_upload_historical(
     }
 
 
+def _repository_historical_dataset() -> dict[str, Any]:
+    repo_root = Path(__file__).resolve().parents[2]
+    data_dir = repo_root / "historical_data" / "output_1m"
+    required = {
+        "spot": data_dir / "NIFTY_spot_1m.csv",
+        "options": data_dir / "NIFTY_options_ATM10_1m.csv",
+        "manifest": data_dir / "contract_manifest 1 min.csv",
+        "mapping": data_dir / "daily_atm_mapping 1 min.csv",
+        "summary": data_dir / "run_summary 1 min.json",
+    }
+    files: dict[str, Any] = {}
+    for key, file_path in required.items():
+        item: dict[str, Any] = {
+            "name": file_path.name,
+            "exists": file_path.is_file(),
+            "size_bytes": file_path.stat().st_size if file_path.is_file() else 0,
+            "git_lfs_pointer": False,
+            "readable": False,
+            "error": None,
+        }
+        if file_path.is_file() and key != "summary":
+            try:
+                inspect_historical_file(file_path)
+                item["readable"] = True
+            except Exception as exc:
+                item["error"] = str(exc)
+                item["git_lfs_pointer"] = "Git LFS pointer" in str(exc)
+        elif file_path.is_file():
+            item["readable"] = True
+        files[key] = item
+
+    report_summary = None
+    summary_file = required["summary"]
+    if summary_file.is_file():
+        try:
+            raw = json.loads(summary_file.read_text(encoding="utf-8"))
+            report_summary = {
+                "requested_period": raw.get("requested_period"),
+                "options_coverage": raw.get("options_coverage"),
+                "spot": raw.get("spot"),
+                "candles": raw.get("candles"),
+                "contracts": {
+                    "planned": raw.get("contracts", {}).get("planned"),
+                    "with_candles": raw.get("contracts", {}).get("with_candles"),
+                    "status_counts": raw.get("contracts", {}).get("status_counts"),
+                },
+                "failures": raw.get("failures", {}).get("total"),
+                "data_integrity": raw.get("data_integrity"),
+            }
+        except Exception as exc:
+            files["summary"]["error"] = f"Could not parse report JSON: {exc}"
+
+    return {
+        "directory": str(data_dir),
+        "files": files,
+        "report_summary": report_summary,
+        "can_import": all(
+            files[key]["exists"] and files[key]["readable"] and not files[key]["git_lfs_pointer"]
+            for key in ("spot", "options", "manifest", "mapping")
+        ),
+    }
+
+
+@app.get("/api/historical/repository-dataset")
+def api_repository_historical_dataset() -> dict[str, Any]:
+    """Report the repository's bundled one-minute data and whether Git LFS content is materialized."""
+    return _repository_historical_dataset()
+
+
+@app.post("/api/historical/import-repository-dataset")
+def api_import_repository_historical_dataset(background_tasks: BackgroundTasks) -> dict[str, Any]:
+    dataset = _repository_historical_dataset()
+    if not dataset["can_import"]:
+        blockers = [
+            f"{key}: {item['error'] or 'file missing'}"
+            for key, item in dataset["files"].items()
+            if key in {"spot", "options", "manifest", "mapping"}
+            and (not item["exists"] or not item["readable"] or item["git_lfs_pointer"])
+        ]
+        raise HTTPException(
+            status_code=400,
+            detail="Repository historical dataset is not ready. " + "; ".join(blockers)
+            + ". For Git LFS files, run 'git lfs install' and 'git lfs pull' in the repository checkout, then restart/refresh the app.",
+        )
+
+    files = dataset["files"]
+    repo_root = Path(__file__).resolve().parents[2]
+    data_dir = repo_root / "historical_data" / "output_1m"
+    candle_paths = [
+        data_dir / files["spot"]["name"],
+        data_dir / files["options"]["name"],
+    ]
+    manifest_path = data_dir / files["manifest"]["name"]
+    mapping_path = data_dir / files["mapping"]["name"]
+
+    def _run_repository_import() -> None:
+        factory = get_session_factory()
+        with factory() as session:
+            import_1m_dataset(
+                session,
+                file_paths=[str(path) for path in candle_paths],
+                manifest_path=str(manifest_path),
+                atm_mapping_path=str(mapping_path),
+            )
+
+    background_tasks.add_task(_run_repository_import)
+    return {
+        "status": "ACCEPTED",
+        "data_directory": str(data_dir),
+        "source_files": [path.name for path in candle_paths],
+        "manifest_file": manifest_path.name,
+        "mapping_file": mapping_path.name,
+        "requested_period": dataset.get("report_summary", {}).get("requested_period"),
+        "message": "Full repository dataset import and 5-minute aggregation started in the background.",
+    }
+
+
 @app.get("/api/historical/jobs")
 def api_import_jobs(db: Session = Depends(get_db)) -> dict[str, Any]:
     imports = db.scalars(select(DataImportJob).order_by(DataImportJob.started_at.desc()).limit(25)).all()
