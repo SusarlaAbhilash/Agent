@@ -16,6 +16,7 @@ from app.db.session import get_db
 from app.main import app
 from app.pine_engine.backtester import run_custom_pine_backtest
 from app.pine_engine.parser import compile_pine_script
+from app.pine_engine.runtime import execute_pine_on_candles
 
 
 def _seed_two_option_legs(tmp_path: Path):
@@ -247,3 +248,337 @@ plotshape(exitCond, title="ExitSig")
         assert parity_resp.json()["status"] == "PASS"
     finally:
         app.dependency_overrides.clear()
+
+
+
+def test_pine_warmup_bars_do_not_open_positions_before_requested_start():
+    source = """//@version=5
+strategy("Range-isolated strategy")
+if close > 10
+    strategy.entry("L", strategy.long)
+if close < 5
+    strategy.close("L")
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    timestamps = [
+        datetime(2025, 11, 25, 15, 27, tzinfo=IST),
+        datetime(2025, 11, 26, 9, 15, tzinfo=IST),
+        datetime(2025, 11, 26, 9, 16, tzinfo=IST),
+        datetime(2025, 11, 26, 9, 17, tzinfo=IST),
+        datetime(2025, 11, 26, 9, 18, tzinfo=IST),
+    ]
+    prices = [
+        (19.0, 20.0),
+        (19.0, 20.0),
+        (21.0, 22.0),
+        (21.0, 4.0),
+        (3.0, 4.0),
+    ]
+    candles = []
+    for index, (timestamp, (open_price, close)) in enumerate(zip(timestamps, prices)):
+        candles.append({
+            "timestamp": timestamp.isoformat(),
+            "epoch_sec": int(timestamp.timestamp()),
+            "trading_date": timestamp.date().isoformat(),
+            "open": open_price,
+            "high": max(open_price, close) + 1.0,
+            "low": min(open_price, close) - 1.0,
+            "close": close,
+            "volume": 1000.0,
+            "oi": None,
+        })
+
+    result = execute_pine_on_candles(
+        compiled=compiled,
+        candles=candles,
+        instrument_meta={
+            "instrument_key": "NSE_FO|12345|02-12-2025",
+            "trading_symbol": "NIFTY 25800 CE 02 DEC 25",
+            "instrument_type": "CE",
+            "option_type": "CE",
+            "strike_price": 25800.0,
+            "expiry": "2025-12-02",
+            "lot_size": 65,
+        },
+        trade_start_epoch=candles[1]["epoch_sec"],
+    )
+
+    assert len(result["trades"]) == 1
+    trade = result["trades"][0]
+    assert trade["entry_signal_candle"] == candles[1]["timestamp"]
+    assert trade["entry_fill_time"] == candles[2]["timestamp"]
+    assert trade["exit_fill_time"] == candles[4]["timestamp"]
+
+
+def test_strategy_exit_profit_and_loss_are_tick_distances():
+    source = """//@version=5
+strategy("Tick Bracket")
+if bar_index == 0
+    strategy.entry("L", strategy.long)
+if strategy.position_size > 0
+    strategy.exit("X", "L", profit=10, loss=20)
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    times = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(3)]
+    bars = [
+        (100.0, 100.2, 99.8, 100.0),   # queue market entry
+        (100.0, 100.2, 99.9, 100.1),   # fill at open, attach bracket at close
+        (100.1, 100.7, 100.0, 100.5),  # 10 ticks = 0.50 points target
+    ]
+    candles = [
+        {
+            "timestamp": ts.isoformat(),
+            "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": o, "high": h, "low": low, "close": close,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts, (o, h, low, close) in zip(times, bars)
+    ]
+
+    result = execute_pine_on_candles(
+        compiled=compiled,
+        candles=candles,
+        instrument_meta={"lot_size": 65, "tick_size": 0.05},
+        execution_settings={"tick_size": 0.05},
+    )
+
+    assert len(result["trades"]) == 1
+    assert result["trades"][0]["entry_price"] == 100.0
+    assert result["trades"][0]["exit_price"] == 100.5
+    assert result["trades"][0]["points"] == 0.5
+    assert result["execution_assumptions"]["tick_size"] == 0.05
+
+
+def test_strategy_exit_trailing_stop_activates_then_ratchets():
+    source = """//@version=5
+strategy("Trailing Stop")
+if bar_index == 0
+    strategy.entry("L", strategy.long)
+if strategy.position_size > 0
+    strategy.exit("X", "L", trail_points=10, trail_offset=4)
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    times = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(5)]
+    bars = [
+        (100.0, 100.1, 99.9, 100.0),   # queue market entry
+        (100.0, 100.1, 99.9, 100.0),   # fill; configure 0.50 activation / 0.20 trail
+        (100.1, 100.8, 100.4, 100.7),  # low first, activation at high; trail starts next bar
+        (100.7, 100.9, 100.65, 100.8), # ratchet to 100.7; current low is above prior 100.6
+        (100.8, 100.9, 100.65, 100.7), # existing 100.7 trail is touched
+    ]
+    candles = [
+        {
+            "timestamp": ts.isoformat(),
+            "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": o, "high": h, "low": low, "close": close,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts, (o, h, low, close) in zip(times, bars)
+    ]
+
+    result = execute_pine_on_candles(
+        compiled=compiled,
+        candles=candles,
+        instrument_meta={"lot_size": 65, "tick_size": 0.05},
+        execution_settings={"tick_size": 0.05},
+    )
+
+    assert len(result["trades"]) == 1
+    trade = result["trades"][0]
+    assert trade["exit_price"] == 100.7
+    assert "Trailing Stop" in trade["exit_reason"]
+    assert result["execution_assumptions"]["trailing_stop_model"] == "OHLC-path approximation; no tick-level data"
+
+
+
+def test_pine_pyramiding_is_rejected_instead_of_silently_under_simulated():
+    source = """//@version=5
+strategy("Unsupported Pyramiding", pyramiding=2)
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    ts = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+    candles = [{
+        "timestamp": ts.isoformat(),
+        "epoch_sec": int(ts.timestamp()),
+        "trading_date": ts.date().isoformat(),
+        "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+        "volume": 1000.0, "oi": None,
+    }]
+
+    try:
+        execute_pine_on_candles(compiled=compiled, candles=candles)
+    except Exception as exc:
+        assert "Pyramiding is not supported" in str(exc)
+    else:
+        raise AssertionError("Pyramiding must fail explicitly in the single-position runtime.")
+
+
+
+def test_strategy_close_respects_from_entry_id():
+    source = """//@version=5
+strategy("Entry ID Close", process_orders_on_close=true)
+if bar_index == 0
+    strategy.entry("LONG_A", strategy.long)
+if bar_index == 1
+    strategy.close("LONG_B")
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    timestamps = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(3)]
+    candles = [
+        {
+            "timestamp": ts.isoformat(),
+            "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts in timestamps
+    ]
+
+    result = execute_pine_on_candles(compiled=compiled, candles=candles, instrument_meta={"lot_size": 65})
+
+    assert len(result["trades"]) == 1
+    assert result["trades"][0]["unresolved"] is True
+    assert result["trades"][0]["exit_fill_time"] is None
+
+
+def test_strategy_close_rejects_partial_quantity_instead_of_full_close():
+    source = """//@version=5
+strategy("Partial Close Guard", process_orders_on_close=true)
+if bar_index == 0
+    strategy.entry("L", strategy.long)
+if bar_index == 1
+    strategy.close("L", qty_percent=50)
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    timestamps = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(2)]
+    candles = [
+        {
+            "timestamp": ts.isoformat(),
+            "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts in timestamps
+    ]
+
+    try:
+        execute_pine_on_candles(compiled=compiled, candles=candles, instrument_meta={"lot_size": 65})
+    except Exception as exc:
+        assert "Partial strategy.close qty_percent is not supported" in str(exc)
+    else:
+        raise AssertionError("Partial strategy.close must fail explicitly in the single-position runtime.")
+
+
+
+def test_explicit_pine_qty_is_contract_count_and_converts_using_historical_lot_size():
+    source = """//@version=5
+strategy("Explicit Quantity", process_orders_on_close=true)
+if bar_index == 0
+    strategy.entry("L", strategy.long, qty=2)
+if bar_index == 1
+    strategy.close("L")
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    times = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(2)]
+    candles = [
+        {
+            "timestamp": ts.isoformat(), "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts in times
+    ]
+    result = execute_pine_on_candles(
+        compiled=compiled,
+        candles=candles,
+        instrument_meta={"lot_size": 65},
+        execution_settings={"lots": 1},
+    )
+
+    assert len(result["trades"]) == 1
+    assert result["trades"][0]["quantity"] == 130
+
+
+def test_pine_strategy_slippage_is_converted_from_ticks_when_ui_override_is_blank():
+    source = """//@version=5
+strategy("Declared Slippage", slippage=2)
+if bar_index == 0
+    strategy.entry("L", strategy.long)
+if bar_index == 1
+    strategy.close("L")
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    times = [datetime(2025, 11, 26, 9, 15, tzinfo=IST) + timedelta(minutes=i) for i in range(3)]
+    prices = [
+        (100.0, 100.2, 99.8, 100.0),
+        (101.0, 102.0, 100.0, 101.0),
+        (102.0, 103.0, 101.0, 102.0),
+    ]
+    candles = [
+        {
+            "timestamp": ts.isoformat(), "epoch_sec": int(ts.timestamp()),
+            "trading_date": ts.date().isoformat(),
+            "open": o, "high": h, "low": low, "close": close,
+            "volume": 1000.0, "oi": None,
+        }
+        for ts, (o, h, low, close) in zip(times, prices)
+    ]
+    result = execute_pine_on_candles(
+        compiled=compiled,
+        candles=candles,
+        instrument_meta={"lot_size": 65, "tick_size": 0.05},
+        execution_settings={"lots": 0, "slippage": None},
+    )
+
+    assert len(result["trades"]) == 1
+    trade = result["trades"][0]
+    assert trade["entry_price"] == 101.1
+    assert trade["exit_price"] == 101.9
+    assert result["execution_assumptions"]["slippage"] == 0.1
+    assert result["execution_assumptions"]["slippage_source"] == "strategy_declared_ticks"
+
+
+def test_unsupported_pine_default_qty_type_requires_explicit_lots_override():
+    source = """//@version=5
+strategy("Cash Quantity", default_qty_type=strategy.cash, default_qty_value=10000)
+if bar_index == 0
+    strategy.entry("L", strategy.long)
+"""
+    compiled = compile_pine_script(source)
+    assert compiled.compiled_ok
+
+    ts = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+    candles = [{
+        "timestamp": ts.isoformat(), "epoch_sec": int(ts.timestamp()),
+        "trading_date": ts.date().isoformat(),
+        "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
+        "volume": 1000.0, "oi": None,
+    }]
+
+    try:
+        execute_pine_on_candles(compiled=compiled, candles=candles, instrument_meta={"lot_size": 65})
+    except Exception as exc:
+        assert "default_qty_type=strategy.cash is not supported" in str(exc)
+    else:
+        raise AssertionError("Unsupported cash sizing must not be silently treated as fixed lots.")

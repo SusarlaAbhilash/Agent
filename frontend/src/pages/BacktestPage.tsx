@@ -53,8 +53,9 @@ const SectionView: React.FC<{
 
   const filteredTrades = section.trades.filter((t) => {
     if (filterType !== "ALL" && t.option_type !== filterType) return false;
+    if (filterOutcome !== "ALL" && t.net_pnl == null) return false;
     if (filterOutcome === "WIN" && (t.net_pnl ?? 0) <= 0) return false;
-    if (filterOutcome === "LOSS" && (t.net_pnl ?? 0) > 0) return false;
+    if (filterOutcome === "LOSS" && (t.net_pnl ?? 0) >= 0) return false;
     return true;
   });
 
@@ -326,22 +327,25 @@ const SectionView: React.FC<{
                 <th className="px-2.5 py-2">#</th>
                 <th className="px-2.5 py-2">Instrument</th>
                 <th className="px-2.5 py-2">Expiry</th>
-                <th className="px-2.5 py-2">Entry Time</th>
+                <th className="px-2.5 py-2">Entry Signal</th>
+                <th className="px-2.5 py-2">Entry Fill</th>
                 <th className="px-2.5 py-2">Entry Px</th>
                 <th className="px-2.5 py-2">Entry RSI</th>
-                <th className="px-2.5 py-2">Exit Time</th>
+                <th className="px-2.5 py-2">Exit Signal</th>
+                <th className="px-2.5 py-2">Exit Fill</th>
                 <th className="px-2.5 py-2">Exit Px</th>
                 <th className="px-2.5 py-2">Exit RSI</th>
                 <th className="px-2.5 py-2">Pts</th>
                 <th className="px-2.5 py-2">Qty</th>
                 <th className="px-2.5 py-2">Net P&amp;L</th>
                 <th className="px-2.5 py-2">Explanation</th>
+                <th className="px-2.5 py-2">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {filteredTrades.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="px-4 py-5 text-center text-slate-400">
+                  <td colSpan={16} className="px-4 py-5 text-center text-slate-400">
                     No trades match the current filter
                   </td>
                 </tr>
@@ -351,10 +355,12 @@ const SectionView: React.FC<{
                     <td className="px-2.5 py-1.5">{t.trade_number}</td>
                     <td className="px-2.5 py-1.5 font-sans font-medium">{t.trading_symbol}</td>
                     <td className="px-2.5 py-1.5">{t.expiry}</td>
-                    <td className="px-2.5 py-1.5">{t.entry_timestamp}</td>
-                    <td className="px-2.5 py-1.5">{t.entry_price.toFixed(2)}</td>
+                    <td className="px-2.5 py-1.5" title={t.entry_signal_price == null ? "" : `Signal close ${t.entry_signal_price.toFixed(2)}`}>{t.entry_signal_timestamp ?? "—"}</td>
+                    <td className="px-2.5 py-1.5">{t.entry_timestamp ?? "UNFILLED"}</td>
+                    <td className="px-2.5 py-1.5">{t.entry_price != null ? t.entry_price.toFixed(2) : "—"}</td>
                     <td className="px-2.5 py-1.5">{t.entry_rsi.toFixed(2)}</td>
-                    <td className="px-2.5 py-1.5">{t.exit_timestamp ?? "UNRESOLVED"}</td>
+                    <td className="px-2.5 py-1.5" title={t.exit_signal_price == null ? "" : `Signal close ${t.exit_signal_price.toFixed(2)}`}>{t.exit_signal_timestamp ?? "—"}</td>
+                    <td className="px-2.5 py-1.5">{t.unfilled_entry ? "N/A" : t.exit_timestamp ?? "OPEN / UNRESOLVED"}</td>
                     <td className="px-2.5 py-1.5">{t.exit_price != null ? t.exit_price.toFixed(2) : "—"}</td>
                     <td className="px-2.5 py-1.5">{t.exit_rsi != null ? t.exit_rsi.toFixed(2) : "—"}</td>
                     <td className="px-2.5 py-1.5">{t.points != null ? t.points.toFixed(2) : "—"}</td>
@@ -369,6 +375,9 @@ const SectionView: React.FC<{
                     <td className="max-w-xs truncate px-2.5 py-1.5 font-sans" title={`${t.entry_explanation} | ${t.exit_explanation}`}>
                       {t.exit_explanation}
                     </td>
+                    <td className="px-2.5 py-1.5 font-sans font-semibold">
+                      {t.unfilled_entry ? "ENTRY UNFILLED" : t.unresolved ? "OPEN / NO EXIT" : "CLOSED"}
+                    </td>
                   </tr>
                 ))
               )}
@@ -382,7 +391,11 @@ const SectionView: React.FC<{
 
 export const BacktestPage: React.FC<Props> = ({ theme }) => {
   const [dates, setDates] = useState<string[]>([]);
+  const [coverage, setCoverage] = useState<any | null>(null);
   const [tradeDate, setTradeDate] = useState<string>("");
+  const [rangeStartDate, setRangeStartDate] = useState<string>("");
+  const [rangeEndDate, setRangeEndDate] = useState<string>("");
+  const [rangeResults, setRangeResults] = useState<any | null>(null);
   const [expiries, setExpiries] = useState<any[]>([]);
   const [expiry, setExpiry] = useState<string>("");
   const [availableCe, setAvailableCe] = useState<number[]>([]);
@@ -401,9 +414,14 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    api.getHistoricalCoverage().then(setCoverage).catch(() => {});
     api.getHistoricalDates().then((d) => {
       setDates(d);
-      if (d.length > 0) setTradeDate(d[0]);
+      if (d.length > 0) {
+        setTradeDate(d[0]);
+        setRangeStartDate(d[d.length - 1]);
+        setRangeEndDate(d[0]);
+      }
     });
     api
       .getIndicatorSettings()
@@ -484,6 +502,86 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
     }
   };
 
+  const handleRunRange = async () => {
+    setLoading(true);
+    setError(null);
+    setRangeResults(null);
+    try {
+      const res = await api.runBacktestRange({
+        start_date: rangeStartDate,
+        end_date: rangeEndDate,
+        all_strikes: true,
+        timeframe_mode: timeframeMode,
+      });
+      setRangeResults(res);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleExportRangeCsv = () => {
+    if (!rangeResults) return;
+    const columns = [
+      "run_id", "trade_date", "expiry", "timeframe", "trade_number",
+      "instrument_key", "trading_symbol", "option_type", "strike_price", "quantity",
+      "entry_signal_timestamp", "entry_signal_price", "entry_fill_timestamp", "entry_fill_price", "entry_rsi",
+      "exit_signal_timestamp", "exit_signal_price", "exit_fill_timestamp", "exit_fill_price", "exit_rsi",
+      "points", "gross_pnl", "charges", "net_pnl", "unresolved", "unfilled_entry",
+      "entry_explanation", "exit_explanation",
+    ];
+    const rows: unknown[][] = [columns];
+    for (const day of rangeResults.daily_results || []) {
+      for (const timeframe of day.ordered_timeframes || []) {
+        const section = day.sections?.[timeframe];
+        for (const trade of section?.trades || []) {
+          rows.push([
+            day.run_id, day.trade_date, day.expiry, timeframe, trade.trade_number,
+            trade.instrument_key, trade.trading_symbol, trade.option_type, trade.strike_price, trade.quantity,
+            trade.entry_signal_timestamp, trade.entry_signal_price, trade.entry_timestamp, trade.entry_price, trade.entry_rsi,
+            trade.exit_signal_timestamp, trade.exit_signal_price, trade.exit_timestamp, trade.exit_price, trade.exit_rsi,
+            trade.points, trade.gross_pnl, trade.charges, trade.net_pnl, trade.unresolved, trade.unfilled_entry,
+            trade.entry_explanation, trade.exit_explanation,
+          ]);
+        }
+      }
+    }
+    const escapeCsv = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+    const csv = rows.map((row) => row.map(escapeCsv).join(",")).join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `nifty_rsi_backtest_${rangeResults.start_date}_${rangeResults.end_date}_${timeframeMode}.csv`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const loadRangeDayCharts = async (day: any) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const full = await api.runBacktest({
+        trade_date: day.trade_date,
+        expiry: day.expiry,
+        ce_strikes: [],
+        pe_strikes: [],
+        all_strikes: true,
+        timeframe_mode: timeframeMode,
+      });
+      setTradeDate(day.trade_date);
+      setExpiry(day.expiry);
+      setAllStrikes(true);
+      setResult(full);
+      setRangeResults(null);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleExportCsv = async () => {
     try {
       const csv = await api.exportBacktestCsv({
@@ -511,6 +609,14 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
 
   return (
     <div className="space-y-4">
+      {coverage && (
+        <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-sm sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-900">
+          <div><div className="text-slate-500">Imported trading days</div><div className="font-mono text-lg font-bold">{coverage.trading_days}</div></div>
+          <div><div className="text-slate-500">1-minute candles</div><div className="font-mono text-lg font-bold">{Number(coverage.total_1m_candles || 0).toLocaleString("en-IN")}</div></div>
+          <div><div className="text-slate-500">First available date</div><div className="font-mono font-semibold">{coverage.first_date || "—"}</div></div>
+          <div><div className="text-slate-500">Last available date</div><div className="font-mono font-semibold">{coverage.last_date || "—"}</div></div>
+        </div>
+      )}
       <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-end gap-3">
           <div>
@@ -619,6 +725,26 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
           </div>
         </div>
 
+        <div className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">Backtest From</label>
+            <input type="date" value={rangeStartDate} min={dates[dates.length - 1] || undefined} max={rangeEndDate || undefined}
+              onChange={(e) => setRangeStartDate(e.target.value)}
+              className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">Backtest To</label>
+            <input type="date" value={rangeEndDate} min={rangeStartDate || undefined} max={dates[0] || undefined}
+              onChange={(e) => setRangeEndDate(e.target.value)}
+              className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950" />
+          </div>
+          <button onClick={handleRunRange} disabled={loading || !rangeStartDate || !rangeEndDate || rangeStartDate > rangeEndDate}
+            className="rounded bg-violet-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-violet-700 disabled:opacity-40">
+            {loading ? "Running..." : "Run All Trading Days"}
+          </button>
+          <span className="text-[11px] text-slate-500">Automatically resolves each day's historical expiry and tests all available CE/PE strikes.</span>
+        </div>
+
         {!allStrikes && (
           <div className="grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 md:grid-cols-2 dark:border-slate-800">
             <div>
@@ -702,6 +828,80 @@ export const BacktestPage: React.FC<Props> = ({ theme }) => {
       {error && (
         <div className="rounded border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs text-rose-500">
           {error}
+        </div>
+      )}
+
+      {rangeResults && (
+        <div className="space-y-4 rounded-xl border border-violet-500/30 bg-white p-4 shadow-sm dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold">Multi-Day Backtest Results</h2>
+              <p className="text-xs text-slate-500">{rangeResults.start_date} to {rangeResults.end_date} · {rangeResults.completed_trading_days} of {rangeResults.requested_trading_days} trading days processed</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <button onClick={handleExportRangeCsv} className="rounded border border-slate-300 px-3 py-1.5 text-xs font-semibold dark:border-slate-700">
+                Export All Days CSV
+              </button>
+              <div className="flex flex-wrap gap-3 text-xs font-mono">
+                {Object.entries(rangeResults.summary || {}).map(([tf, stats]: [string, any]) => (
+                <span key={tf} className="rounded bg-slate-100 px-2 py-1 dark:bg-slate-800">
+                  {tf}: {stats.trades} closed · {stats.win_rate.toFixed(1)}% win · PF {stats.profit_factor == null ? "—" : stats.profit_factor.toFixed(2)} · Max DD ₹{Number(stats.max_drawdown).toFixed(2)} · {stats.unresolved_trades || 0} unresolved · Net ₹{Number(stats.net_pnl).toFixed(2)}
+                </span>
+                ))}
+              </div>
+            </div>
+          </div>
+          {rangeResults.skipped_dates?.length > 0 && (
+            <details className="text-xs">
+              <summary className="cursor-pointer font-semibold text-amber-600">Skipped dates ({rangeResults.skipped_dates.length})</summary>
+              <ul className="mt-2 space-y-1">{rangeResults.skipped_dates.map((item: any) => <li key={item.trade_date}>{item.trade_date}: {item.reason}</li>)}</ul>
+            </details>
+          )}
+          {rangeResults.daily_results.map((day: any) => (
+            <div key={day.trade_date} className="space-y-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold">{day.trade_date} · Expiry {day.expiry}</h3>
+                  <p className="text-[11px] text-slate-500">{day.ordered_timeframes.join(" / ")} · compact trade report</p>
+                </div>
+                <button onClick={() => loadRangeDayCharts(day)} disabled={loading}
+                  className="rounded bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">
+                  Load charts for this day
+                </button>
+              </div>
+              {day.ordered_timeframes.map((tf: string) => {
+                const section = day.sections[tf];
+                if (!section) return null;
+                return (
+                  <details key={tf} className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                    <summary className="cursor-pointer text-xs font-semibold">{tf} · {section.summary.total_trades} closed · {section.summary.unresolved_trades} unresolved · Net ₹{Number(section.summary.net_pnl).toFixed(2)}</summary>
+                    <div className="mt-2 overflow-x-auto">
+                      <table className="min-w-full text-left text-[11px]">
+                        <thead><tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700">
+                          <th className="p-2">#</th><th className="p-2">Leg</th><th className="p-2">Entry signal</th><th className="p-2">Entry fill</th><th className="p-2">Entry price</th><th className="p-2">Exit signal</th><th className="p-2">Exit fill</th><th className="p-2">Exit price</th><th className="p-2">Quantity</th><th className="p-2">Net P&amp;L</th><th className="p-2">Status</th>
+                        </tr></thead>
+                        <tbody>{section.trades.map((trade: any, index: number) => (
+                          <tr key={`${tf}-${trade.trade_number ?? index}-${trade.instrument_key}`} className="border-b border-slate-100 dark:border-slate-800">
+                            <td className="p-2">{trade.trade_number ?? index + 1}</td>
+                            <td className="p-2">{trade.strike_price} {trade.option_type}</td>
+                            <td className="p-2 font-mono">{trade.entry_signal_timestamp || "—"}</td>
+                            <td className="p-2 font-mono">{trade.entry_timestamp || "Unfilled"}</td>
+                            <td className="p-2">{trade.entry_price == null ? "—" : Number(trade.entry_price).toFixed(2)}</td>
+                            <td className="p-2 font-mono">{trade.exit_signal_timestamp || "—"}</td>
+                            <td className="p-2 font-mono">{trade.exit_timestamp || "—"}</td>
+                            <td className="p-2">{trade.exit_price == null ? "—" : Number(trade.exit_price).toFixed(2)}</td>
+                            <td className="p-2">{trade.quantity}</td>
+                            <td className="p-2">{trade.net_pnl == null ? "—" : `₹${Number(trade.net_pnl).toFixed(2)}`}</td>
+                            <td className="p-2">{trade.unfilled_entry ? "ENTRY UNFILLED" : trade.unresolved ? "OPEN / NO EXIT" : "CLOSED"}</td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+          ))}
         </div>
       )}
 

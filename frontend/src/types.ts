@@ -32,6 +32,7 @@ export interface CandlePoint {
   exit_satisfied?: boolean;
   exit_reason?: string;
   marker?: "ENTRY" | "EXIT" | null;
+  execution_price?: number | null;
   cp_delta_vol?: number | null;
   cp_support?: number | null;
   cp_resistance?: number | null;
@@ -102,9 +103,13 @@ export interface BacktestTrade {
   strike_price: number;
   expiry: string;
   timeframe: string;
-  entry_timestamp: string;
-  entry_price: number;
+  entry_signal_timestamp?: string | null;
+  entry_signal_price?: number | null;
+  entry_timestamp: string | null;
+  entry_price: number | null;
   entry_rsi: number;
+  exit_signal_timestamp?: string | null;
+  exit_signal_price?: number | null;
   exit_timestamp: string | null;
   exit_price: number | null;
   exit_rsi: number | null;
@@ -116,6 +121,7 @@ export interface BacktestTrade {
   entry_explanation: string;
   exit_explanation: string;
   unresolved: boolean;
+  unfilled_entry?: boolean;
 }
 
 export interface NoTradeReport {

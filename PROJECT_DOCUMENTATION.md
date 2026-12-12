@@ -7,7 +7,7 @@ The **NIFTY RSI Options Trading Platform** is a deterministic, full-stack algori
 ### Enforced Trading Scope
 - **Allowed Underlying**: `NIFTY 50` (`NSE_INDEX|Nifty 50`)
 - **Allowed Instruments**: `NIFTY CE` and `NIFTY PE` options (`NSE_FO|...`)
-- **Trading Style**: Options buying only (long calls / long puts)
+- **Trading Style**: Options buying only (long calls and long puts)
 - **Strictly Excluded**: NIFTY futures (`NIFTY FUT`), stock futures, stock options, equity cash trading, and short selling (`strategy.short` when flat is rejected in both live/paper execution and the custom Pine sandbox)
 - **Default Execution Mode**: Paper Trading (`paper_trading = True`, `live_trading_enabled = False`). Live trading requires explicit user enablement in Settings.
 - **No External AI Dependencies**: All signal, aggregation, indicator, and Pine Script calculations run deterministically without AI API calls.
@@ -84,14 +84,15 @@ The **NIFTY RSI Options Trading Platform** is a deterministic, full-stack algori
 
 ### 4.4 Built-In RSI Strategy & Execution Model (`rsi_strategy.py`, `backtest/engine.py`)
 - **Entry Condition** (evaluated on confirmed candles; `is_complete=True`):
-  1. `prev_rsi <= 30.0`
-  2. `curr_rsi > 30.0`
-  3. Green candle (`Close > Open`)
-  4. Opposite option (`PE` for `CE` entry; `CE` for `PE` entry) at the **exact same timestamp** has `RSI <= 60.0`. If opposite RSI is `> 60.0` or `None` (missing/stale), entry is **blocked** and the exact reason is recorded.
-- **Exit Condition** (own option only; opposite option RSI never blocks an exit):
-  - `prev_rsi < 60.0` and `curr_rsi >= 60.0` -> exit on that confirmed candle.
+  1. The selected option leg (CE or PE) RSI crosses from `prev_rsi <= 30.0` to `curr_rsi > 30.0`.
+  2. NIFTY spot RSI at the exact same confirmed timestamp also crosses from `prev_rsi <= 30.0` to `curr_rsi > 30.0`.
+  3. The selected option candle is green (`Close > Open`).
+  4. The opposite option RSI at the **exact same timestamp** has `RSI <= 60.0`. If it is `> 60.0` or `None` (missing/stale), entry is **blocked** and the exact reason is recorded.
+  5. Both CE and PE can independently generate long-option trades.
+- **Exit Condition** (own option leg only; opposite option RSI never blocks an exit):
+  - `prev_rsi < 60.0` and `curr_rsi >= 60.0` -> exit at the next available candle open.
 - **Price Model**:
-  - **Backtest**: Entry and exit occur at the qualifying signal candle's `close`. Open trades without an exit signal by the end of available data are marked `unresolved = True` with `"No valid exit occurred before the end of available data"`.
+  - **Backtest**: Signals are confirmed at candle close and executed at the next available candle's `open`, avoiding same-close look-ahead. A final-candle signal without a following bar is explicitly marked unfilled; open positions without an exit fill remain unresolved. Signal timestamps/prices and execution timestamps/prices are stored separately.
   - **Live/Paper**: Signals trigger order submission immediately after candle confirmation; actual broker fill price (`fill_price`), timestamps (`submitted_at`, `broker_ack_at`, `executed_at`), and charges are stored separately from `signal_candle_timestamp` and `signal_candle_close`.
 - **Both-Timeframe Ordering**: Selecting `both` always renders **Section A: One-Minute Backtest** first and **Section B: Five-Minute Backtest** (using auto-generated 5m candles) second, with completely independent RSI, signals, trades, and summary metrics.
 - **No-Trade Reporting**: Strikes with 0 trades display `"No trade generated for this strike on this date."` with the exact determinable reason (e.g., `"RSI never crossed above 30"`, `"Opposite-option RSI was above 60"`, `"Historical instrument mapping was not verified"`).

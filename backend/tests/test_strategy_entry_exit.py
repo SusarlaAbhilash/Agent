@@ -94,3 +94,30 @@ def test_exit_conditions_exact():
     # Below 60 does not exit
     ex_below = evaluate_exit(prev_rsi=55.0, curr_rsi=59.999)
     assert ex_below.condition_met is False
+
+
+def test_historical_entry_requires_nifty_spot_rsi_recovery_too():
+    blocked = evaluate_entry(
+        prev_rsi=25.0,
+        curr_rsi=35.0,
+        candle_open=100.0,
+        candle_close=105.0,
+        opposite_rsi=55.0,
+        nifty_prev_rsi=35.0,
+        nifty_curr_rsi=40.0,
+    )
+    assert blocked.condition_met is False
+    assert blocked.allowed is False
+    assert "NIFTY spot RSI did not recover" in blocked.reason
+
+    allowed = evaluate_entry(
+        prev_rsi=25.0,
+        curr_rsi=35.0,
+        candle_open=100.0,
+        candle_close=105.0,
+        opposite_rsi=55.0,
+        nifty_prev_rsi=28.0,
+        nifty_curr_rsi=32.0,
+    )
+    assert allowed.condition_met is True
+    assert allowed.allowed is True

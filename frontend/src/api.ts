@@ -51,9 +51,20 @@ export const api = {
     }),
   importLocalFiles: (body: any) =>
     request<any>("/api/historical/import", { method: "POST", body: JSON.stringify(body) }),
-  uploadHistoricalFiles: async (files: FileList) => {
+  getRepositoryHistoricalDataset: () => request<any>("/api/historical/repository-dataset"),
+  importRepositoryHistoricalDataset: () =>
+    request<any>("/api/historical/import-repository-dataset", { method: "POST" }),
+  uploadHistoricalFiles: async (
+    files: FileList,
+    startDate?: string,
+    endDate?: string,
+    timestampConvention: "candle_start" | "candle_end" = "candle_start"
+  ) => {
     const formData = new FormData();
     Array.from(files).forEach((f) => formData.append("files", f));
+    if (startDate) formData.append("start_date", startDate);
+    if (endDate) formData.append("end_date", endDate);
+    formData.append("timestamp_convention", timestampConvention);
     const resp = await fetch("/api/historical/upload", { method: "POST", body: formData });
     if (!resp.ok) throw new Error(await resp.text());
     return resp.json();
@@ -66,7 +77,9 @@ export const api = {
     if (expiry) params.set("expiry", expiry);
     return request<any>(`/api/historical/readiness?${params.toString()}`);
   },
-  getHistoricalDates: () => request<string[]>("/api/historical/dates"),
+  getHistoricalDates: (includeOptions = false) =>
+    request<string[]>(`/api/historical/dates?include_options=${includeOptions}`),
+  getHistoricalCoverage: () => request<any>("/api/historical/coverage"),
   getHistoricalExpiries: (trade_date?: string) =>
     request<any[]>(`/api/historical/expiries${trade_date ? `?trade_date=${encodeURIComponent(trade_date)}` : ""}`),
   getHistoricalStrikes: (trade_date: string, expiry: string) =>
@@ -76,6 +89,8 @@ export const api = {
 
   runBacktest: (body: any) =>
     request<any>("/api/backtest/run", { method: "POST", body: JSON.stringify(body) }),
+  runBacktestRange: (body: any) =>
+    request<any>("/api/backtest/run-range", { method: "POST", body: JSON.stringify(body) }),
   exportBacktestCsv: async (body: any) => {
     const resp = await fetch("/api/backtest/export-csv", {
       method: "POST",

@@ -176,10 +176,10 @@ export const CustomPinePage: React.FC<{ theme: ThemeMode }> = ({ theme }) => {
   const [strikes, setStrikes] = useState<number[]>([]);
   const [strikePrice, setStrikePrice] = useState<number | "">("");
   const [timeframeMode, setTimeframeMode] = useState<"1m" | "5m" | "both">("both");
-  const [lots, setLots] = useState(1);
+  const [lots, setLots] = useState(0);
   const [executionModel, setExecutionModel] = useState<"tradingview_default" | "signal_candle_close">("tradingview_default");
   const [charges, setCharges] = useState(20);
-  const [slippage, setSlippage] = useState(0);
+  const [slippage, setSlippage] = useState<number | null>(null);
   const [userInputs, setUserInputs] = useState<Record<string, any>>({});
   const [entrySignalName, setEntrySignalName] = useState("");
   const [exitSignalName, setExitSignalName] = useState("");
@@ -198,7 +198,7 @@ export const CustomPinePage: React.FC<{ theme: ThemeMode }> = ({ theme }) => {
 
   useEffect(() => {
     loadMeta();
-    api.getHistoricalDates().then((d) => {
+    api.getHistoricalDates(true).then((d) => {
       setDates(d);
       if (d.length > 0) {
         setStartDate(d[d.length - 1]);
@@ -555,10 +555,10 @@ export const CustomPinePage: React.FC<{ theme: ThemeMode }> = ({ theme }) => {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-semibold">Lots</label>
+                <label className="mb-1 block text-[11px] font-semibold">Lots Override (0 = Script)</label>
                 <input
                   type="number"
-                  min={1}
+                  min={0}
                   value={lots}
                   onChange={(e) => setLots(Number(e.target.value))}
                   className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono dark:border-slate-700 dark:bg-slate-900"
@@ -588,12 +588,13 @@ export const CustomPinePage: React.FC<{ theme: ThemeMode }> = ({ theme }) => {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-semibold">Slippage (pts)</label>
+                <label className="mb-1 block text-[11px] font-semibold">Slippage Override (pts)</label>
                 <input
                   type="number"
                   step={0.05}
-                  value={slippage}
-                  onChange={(e) => setSlippage(Number(e.target.value))}
+                  value={slippage ?? ""}
+                  placeholder="Use script ticks"
+                  onChange={(e) => setSlippage(e.target.value === "" ? null : Number(e.target.value))}
                   className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono dark:border-slate-700 dark:bg-slate-900"
                 />
               </div>

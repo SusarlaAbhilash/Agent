@@ -1,19 +1,21 @@
 """FastAPI entry point for the NIFTY RSI Options Trading Platform."""
 from __future__ import annotations
 
+import json
 import shutil
 import threading
 import uuid
+from datetime import date
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.backtest.engine import export_backtest_csv, run_backtest
@@ -35,7 +37,6 @@ from app.db.models import (
     HistoricalCandle,
     HistoricalExpiry,
     IndicatorSetting,
-    Instrument,
     OpenPosition,
     Order,
     Signal,
@@ -88,14 +89,27 @@ class ImportLocalRequest(BaseModel):
 
 
 class BacktestRequest(BaseModel):
-    trade_date: str
-    expiry: str
+    trade_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    expiry: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     ce_strikes: list[float] = Field(default_factory=list)
     pe_strikes: list[float] = Field(default_factory=list)
     all_strikes: bool = False
-    timeframe_mode: str = "both"  # 1m | 5m | both
-    lots: int = 1
-    charges_per_order: float = 20.0
+    timeframe_mode: Literal["1m", "5m", "both"] = "both"
+    lots: int = Field(default=1, ge=1)
+    charges_per_order: float = Field(default=20.0, ge=0.0)
+    allow_incomplete_5m: bool = False
+
+
+class BacktestRangeRequest(BaseModel):
+    start_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    expiry: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    ce_strikes: list[float] = Field(default_factory=list)
+    pe_strikes: list[float] = Field(default_factory=list)
+    all_strikes: bool = True
+    timeframe_mode: Literal["1m", "5m", "both"] = "both"
+    lots: int = Field(default=1, ge=1)
+    charges_per_order: float = Field(default=20.0, ge=0.0)
     allow_incomplete_5m: bool = False
 
 
@@ -187,28 +201,233 @@ def api_import_local(req: ImportLocalRequest) -> dict[str, Any]:
         )
 
 
+def _classify_historical_uploads(paths: list[Path]) -> tuple[list[Path], Path | None, Path | None, list[str]]:
+    """Separate candle files from metadata/report files in a multi-file upload."""
+    candle_files: list[Path] = []
+    manifest_path: Path | None = None
+    mapping_path: Path | None = None
+    ignored: list[str] = []
+    for path in paths:
+        name = path.name.lower().replace("_", " ").replace("-", " ")
+        if "contract manifest" in name or name.startswith("manifest "):
+            manifest_path = path
+        elif "daily atm mapping" in name or "atm mapping" in name:
+            mapping_path = path
+        elif "run summary" in name or name.endswith("summary.json"):
+            ignored.append(path.name)
+        elif ("nifty fut" in name or "future" in name) and path.suffix.lower() == ".csv":
+            ignored.append(path.name)
+        else:
+            candle_files.append(path)
+    return candle_files, manifest_path, mapping_path, ignored
+
+
 @app.post("/api/historical/upload")
 async def api_upload_historical(
     background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
+    start_date: str | None = Form(default=None),
+    end_date: str | None = Form(default=None),
+    timestamp_convention: Literal["candle_start", "candle_end"] = Form(default="candle_start"),
 ) -> dict[str, Any]:
+    start_date = start_date or None
+    end_date = end_date or None
+    try:
+        parsed_start = date.fromisoformat(start_date) if start_date else None
+        parsed_end = date.fromisoformat(end_date) if end_date else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Dates must use YYYY-MM-DD format.") from exc
+    if parsed_start and parsed_end and parsed_start > parsed_end:
+        raise HTTPException(status_code=400, detail="Start date must be on or before end date.")
+    if not files:
+        raise HTTPException(status_code=400, detail="Select at least one historical candle file.")
+
     settings = get_settings()
     upload_dir = settings.data_dir / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
-    saved_paths: list[str] = []
-    for f in files:
-        dest = upload_dir / (f.filename or f"upload_{uuid.uuid4().hex[:8]}.csv")
+    saved_paths: list[Path] = []
+    for upload in files:
+        safe_name = Path(upload.filename or f"upload_{uuid.uuid4().hex[:8]}.csv").name
+        dest = upload_dir / safe_name
+        if dest.exists():
+            dest = upload_dir / f"{dest.stem}_{uuid.uuid4().hex[:8]}{dest.suffix}"
         with dest.open("wb") as out:
-            shutil.copyfileobj(f.file, out)
-        saved_paths.append(str(dest))
+            shutil.copyfileobj(upload.file, out)
+        saved_paths.append(dest)
+
+    candle_files, manifest_path, mapping_path, ignored_files = _classify_historical_uploads(saved_paths)
+    if not candle_files:
+        raise HTTPException(
+            status_code=400,
+            detail="No candle data file was uploaded. Select NIFTY spot and/or NIFTY options 1-minute CSV files.",
+        )
+
+    # Validate materialization before returning ACCEPTED. This prevents LFS
+    # pointer text or summary/metadata CSVs from being mistaken for candles.
+    for candidate in candle_files:
+        try:
+            inspect_historical_file(candidate)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Cannot import {candidate.name}: {exc}") from exc
+    for metadata_file in (manifest_path, mapping_path):
+        if metadata_file is not None:
+            try:
+                inspect_historical_file(metadata_file)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Cannot read metadata {metadata_file.name}: {exc}") from exc
+
+    data_paths = [str(path) for path in candle_files]
+    manifest_arg = str(manifest_path) if manifest_path else None
+    mapping_arg = str(mapping_path) if mapping_path else None
+    import_job_id = f"imp_{uuid.uuid4().hex[:12]}"
 
     def _run_upload_import() -> None:
         factory = get_session_factory()
         with factory() as session:
-            import_1m_dataset(session, file_paths=saved_paths)
+            import_1m_dataset(
+                session,
+                file_paths=data_paths,
+                manifest_path=manifest_arg,
+                atm_mapping_path=mapping_arg,
+                start_date=start_date,
+                end_date=end_date,
+                timestamp_convention=timestamp_convention,
+                job_id=import_job_id,
+            )
 
     background_tasks.add_task(_run_upload_import)
-    return {"status": "ACCEPTED", "files": saved_paths}
+    return {
+        "status": "ACCEPTED",
+        "job_id": import_job_id,
+        "start_date": start_date,
+        "end_date": end_date,
+        "timestamp_convention": timestamp_convention,
+        "files": [str(path) for path in saved_paths],
+        "candle_files": [path.name for path in candle_files],
+        "manifest_file": manifest_path.name if manifest_path else None,
+        "mapping_file": mapping_path.name if mapping_path else None,
+        "ignored_files": ignored_files,
+        "storage_directory": str(upload_dir),
+        "append_only": True,
+        "message": "Uploaded source files are retained in DATA_DIR/uploads. New one-minute candles are appended; existing instrument/timestamp records are skipped as duplicates. Five-minute candles are rebuilt for affected dates and instruments.",
+    }
+
+
+def _repository_historical_dataset() -> dict[str, Any]:
+    repo_root = Path(__file__).resolve().parents[2]
+    data_dir = repo_root / "historical_data" / "output_1m"
+    required = {
+        "spot": data_dir / "NIFTY_spot_1m.csv",
+        "options": data_dir / "NIFTY_options_ATM10_1m.csv",
+        "manifest": data_dir / "contract_manifest 1 min.csv",
+        "mapping": data_dir / "daily_atm_mapping 1 min.csv",
+        "summary": data_dir / "run_summary 1 min.json",
+    }
+    files: dict[str, Any] = {}
+    for key, file_path in required.items():
+        item: dict[str, Any] = {
+            "name": file_path.name,
+            "exists": file_path.is_file(),
+            "size_bytes": file_path.stat().st_size if file_path.is_file() else 0,
+            "git_lfs_pointer": False,
+            "readable": False,
+            "error": None,
+        }
+        if file_path.is_file() and key != "summary":
+            try:
+                inspect_historical_file(file_path)
+                item["readable"] = True
+            except Exception as exc:
+                item["error"] = str(exc)
+                item["git_lfs_pointer"] = "Git LFS pointer" in str(exc)
+        elif file_path.is_file():
+            item["readable"] = True
+        files[key] = item
+
+    report_summary = None
+    summary_file = required["summary"]
+    if summary_file.is_file():
+        try:
+            raw = json.loads(summary_file.read_text(encoding="utf-8"))
+            report_summary = {
+                "requested_period": raw.get("requested_period"),
+                "options_coverage": raw.get("options_coverage"),
+                "spot": raw.get("spot"),
+                "candles": raw.get("candles"),
+                "contracts": {
+                    "planned": raw.get("contracts", {}).get("planned"),
+                    "with_candles": raw.get("contracts", {}).get("with_candles"),
+                    "status_counts": raw.get("contracts", {}).get("status_counts"),
+                },
+                "failures": raw.get("failures", {}).get("total"),
+                "data_integrity": raw.get("data_integrity"),
+            }
+        except Exception as exc:
+            files["summary"]["error"] = f"Could not parse report JSON: {exc}"
+
+    return {
+        "directory": str(data_dir),
+        "files": files,
+        "report_summary": report_summary,
+        "can_import": all(
+            files[key]["exists"] and files[key]["readable"] and not files[key]["git_lfs_pointer"]
+            for key in ("spot", "options", "manifest", "mapping")
+        ),
+    }
+
+
+@app.get("/api/historical/repository-dataset")
+def api_repository_historical_dataset() -> dict[str, Any]:
+    """Report the repository's bundled one-minute data and whether Git LFS content is materialized."""
+    return _repository_historical_dataset()
+
+
+@app.post("/api/historical/import-repository-dataset")
+def api_import_repository_historical_dataset(background_tasks: BackgroundTasks) -> dict[str, Any]:
+    dataset = _repository_historical_dataset()
+    if not dataset["can_import"]:
+        blockers = [
+            f"{key}: {item['error'] or 'file missing'}"
+            for key, item in dataset["files"].items()
+            if key in {"spot", "options", "manifest", "mapping"}
+            and (not item["exists"] or not item["readable"] or item["git_lfs_pointer"])
+        ]
+        raise HTTPException(
+            status_code=400,
+            detail="Repository historical dataset is not ready. " + "; ".join(blockers)
+            + ". For Git LFS files, run 'git lfs install' and 'git lfs pull' in the repository checkout, then restart/refresh the app.",
+        )
+
+    files = dataset["files"]
+    repo_root = Path(__file__).resolve().parents[2]
+    data_dir = repo_root / "historical_data" / "output_1m"
+    candle_paths = [
+        data_dir / files["spot"]["name"],
+        data_dir / files["options"]["name"],
+    ]
+    manifest_path = data_dir / files["manifest"]["name"]
+    mapping_path = data_dir / files["mapping"]["name"]
+
+    def _run_repository_import() -> None:
+        factory = get_session_factory()
+        with factory() as session:
+            import_1m_dataset(
+                session,
+                file_paths=[str(path) for path in candle_paths],
+                manifest_path=str(manifest_path),
+                atm_mapping_path=str(mapping_path),
+            )
+
+    background_tasks.add_task(_run_repository_import)
+    return {
+        "status": "ACCEPTED",
+        "data_directory": str(data_dir),
+        "source_files": [path.name for path in candle_paths],
+        "manifest_file": manifest_path.name,
+        "mapping_file": mapping_path.name,
+        "requested_period": (dataset.get("report_summary") or {}).get("requested_period"),
+        "message": "Full repository dataset import and 5-minute aggregation started in the background.",
+    }
 
 
 @app.get("/api/historical/jobs")
@@ -221,6 +440,7 @@ def api_import_jobs(db: Session = Depends(get_db)) -> dict[str, Any]:
                 "job_id": j.job_id,
                 "status": j.status,
                 "source_version": j.source_version,
+                "source_files": j.source_files_json,
                 "records_total": j.records_total,
                 "records_inserted": j.records_inserted,
                 "records_duplicates": j.records_duplicates,
@@ -280,26 +500,61 @@ def api_backtest_readiness(
     expiry: str | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    latest_report = db.scalar(select(DataValidationReport).order_by(DataValidationReport.created_at.desc()).limit(1))
-    spot_1m = db.scalar(
-        select(func.count(HistoricalCandle.id)).where(HistoricalCandle.instrument_key == UNDERLYING_KEY)
-        .where(HistoricalCandle.trading_date == trade_date if trade_date else True)
-    ) or 0
-    spot_5m = db.scalar(
-        select(func.count(GeneratedFiveMinCandle.id)).where(GeneratedFiveMinCandle.instrument_key == UNDERLYING_KEY)
-        .where(GeneratedFiveMinCandle.trading_date == trade_date if trade_date else True)
-    ) or 0
-    opt_1m = db.scalar(
-        select(func.count(HistoricalCandle.id)).where(HistoricalCandle.option_type.in_(["CE", "PE"]))
-        .where(HistoricalCandle.trading_date == trade_date if trade_date else True)
-    ) or 0
-    exp_verified = bool(
-        db.scalar(select(HistoricalExpiry).where(HistoricalExpiry.expiry_date == expiry)) if expiry else False
+    latest_report = None
+    if not trade_date:
+        latest_report = db.scalar(select(DataValidationReport).order_by(DataValidationReport.created_at.desc()).limit(1))
+
+    spot_q = select(func.count(HistoricalCandle.id)).where(HistoricalCandle.instrument_key == UNDERLYING_KEY)
+    spot5_q = select(func.count(GeneratedFiveMinCandle.id)).where(GeneratedFiveMinCandle.instrument_key == UNDERLYING_KEY)
+    options_q = (
+        select(func.count(HistoricalCandle.id))
+        .where(HistoricalCandle.option_type.in_(["CE", "PE"]))
+        .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
     )
+    if trade_date:
+        spot_q = spot_q.where(HistoricalCandle.trading_date == trade_date)
+        spot5_q = spot5_q.where(GeneratedFiveMinCandle.trading_date == trade_date)
+        options_q = options_q.where(HistoricalCandle.trading_date == trade_date)
+    if expiry:
+        options_q = options_q.where(HistoricalCandle.expiry == expiry)
+
+    spot_1m = db.scalar(spot_q) or 0
+    spot_5m = db.scalar(spot5_q) or 0
+    opt_1m = db.scalar(options_q) or 0
+
+    if trade_date and expiry:
+        mapped_for_day = db.scalar(
+            select(DailyAtmMapping.id)
+            .where(DailyAtmMapping.trade_date == trade_date)
+            .where(DailyAtmMapping.expiry == expiry)
+            .limit(1)
+        )
+        contract_for_day = db.scalar(
+            select(HistoricalCandle.id)
+            .where(HistoricalCandle.trading_date == trade_date)
+            .where(HistoricalCandle.expiry == expiry)
+            .where(HistoricalCandle.option_type.in_(["CE", "PE"]))
+            .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
+            .limit(1)
+        )
+        exp_verified = bool(mapped_for_day or contract_for_day)
+    else:
+        exp_verified = bool(
+            db.scalar(select(HistoricalExpiry).where(HistoricalExpiry.expiry_date == expiry)) if expiry else False
+        )
+
+    one_m_status = "PASS" if spot_1m > 0 else "FAIL"
+    five_m_status = "PASS" if spot_5m > 0 else "FAIL"
+    rsi_status = "PASS" if spot_1m >= 15 else "FAIL"
+    if latest_report:
+        one_m_status = latest_report.aggregation_status
+        five_m_status = latest_report.aggregation_status
+        rsi_status = latest_report.rsi_validation_status
+
     return {
-        "one_m_data_validation": latest_report.aggregation_status if latest_report else ("PASS" if spot_1m > 0 else "FAIL"),
-        "five_m_aggregation_validation": latest_report.aggregation_status if latest_report else ("PASS" if spot_5m > 0 else "FAIL"),
-        "rsi_readiness": latest_report.rsi_validation_status if latest_report else ("PASS" if spot_1m >= 15 else "FAIL"),
+        "one_m_data_validation": one_m_status,
+        "five_m_aggregation_validation": five_m_status,
+        "rsi_readiness": rsi_status,
         "historical_expiry_mapping": "PASS" if (exp_verified or not expiry) else "FAIL",
         "contract_availability": "PASS" if opt_1m > 0 else "FAIL",
         "counts": {"spot_1m": spot_1m, "spot_5m": spot_5m, "option_1m": opt_1m},
@@ -307,10 +562,58 @@ def api_backtest_readiness(
 
 
 @app.get("/api/historical/dates")
-def api_historical_dates(db: Session = Depends(get_db)) -> list[str]:
-    return list(
-        db.scalars(select(HistoricalCandle.trading_date).distinct().order_by(HistoricalCandle.trading_date.desc())).all()
-    )
+def api_historical_dates(
+    include_options: bool = False,
+    db: Session = Depends(get_db),
+) -> list[str]:
+    # Built-in RSI backtests default to spot-backed sessions because NIFTY RSI
+    # is an entry confirmation. Single-instrument Pine tests may opt into dates
+    # where only NIFTY option candles exist.
+    query = select(HistoricalCandle.trading_date)
+    if include_options:
+        query = query.where(or_(
+            HistoricalCandle.instrument_key == UNDERLYING_KEY,
+            (HistoricalCandle.option_type.in_(["CE", "PE"]) & HistoricalCandle.trading_symbol.like("NIFTY %")),
+        ))
+    else:
+        query = query.where(HistoricalCandle.instrument_key == UNDERLYING_KEY)
+    return list(db.scalars(query.distinct().order_by(HistoricalCandle.trading_date.desc())).all())
+
+
+
+@app.get("/api/historical/coverage")
+def api_historical_coverage(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Return actual imported NIFTY spot/option coverage by trading date."""
+    rows = db.execute(
+        select(
+            HistoricalCandle.trading_date,
+            func.count(HistoricalCandle.id).label("total_candles"),
+            func.sum(case((HistoricalCandle.instrument_key == UNDERLYING_KEY, 1), else_=0)).label("spot_candles"),
+            func.sum(case((HistoricalCandle.option_type.in_(["CE", "PE"]), 1), else_=0)).label("option_candles"),
+        )
+        .where(or_(
+            HistoricalCandle.instrument_key == UNDERLYING_KEY,
+            (HistoricalCandle.option_type.in_(["CE", "PE"]) & HistoricalCandle.trading_symbol.like("NIFTY %")),
+        ))
+        .group_by(HistoricalCandle.trading_date)
+        .order_by(HistoricalCandle.trading_date.asc())
+    ).all()
+    days = [
+        {
+            "trading_date": row[0],
+            "total_candles": int(row[1] or 0),
+            "spot_candles": int(row[2] or 0),
+            "option_candles": int(row[3] or 0),
+        }
+        for row in rows
+    ]
+    return {
+        "trading_days": len(days),
+        "first_date": days[0]["trading_date"] if days else None,
+        "last_date": days[-1]["trading_date"] if days else None,
+        "total_1m_candles": sum(day["total_candles"] for day in days),
+        "days": days,
+    }
 
 
 @app.get("/api/historical/expiries")
@@ -333,6 +636,8 @@ def api_historical_expiries(trade_date: str | None = None, db: Session = Depends
         exps = db.scalars(
             select(HistoricalCandle.expiry)
             .where(HistoricalCandle.trading_date == trade_date)
+            .where(HistoricalCandle.option_type.in_(["CE", "PE"]))
+            .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
             .where(HistoricalCandle.expiry.is_not(None))
             .distinct()
             .order_by(HistoricalCandle.expiry.asc())
@@ -357,6 +662,7 @@ def api_historical_strikes(trade_date: str, expiry: str, db: Session = Depends(g
         .where(HistoricalCandle.trading_date == trade_date)
         .where(HistoricalCandle.expiry == expiry)
         .where(HistoricalCandle.option_type.in_(["CE", "PE"]))
+        .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
         .distinct()
         .order_by(HistoricalCandle.strike_price.asc())
     ).all()
@@ -369,6 +675,16 @@ def api_historical_strikes(trade_date: str, expiry: str, db: Session = Depends(g
 
 @app.post("/api/backtest/run")
 def api_run_backtest(req: BacktestRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    from datetime import date as date_type
+
+    try:
+        trade_date_value = date_type.fromisoformat(req.trade_date)
+        expiry_value = date_type.fromisoformat(req.expiry)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Trading date and expiry must be valid YYYY-MM-DD dates") from exc
+    if expiry_value < trade_date_value:
+        raise HTTPException(status_code=400, detail="Historical expiry must be on or after the trading date")
+
     ce_strikes = list(req.ce_strikes)
     pe_strikes = list(req.pe_strikes)
     if req.all_strikes:
@@ -394,6 +710,165 @@ def api_run_backtest(req: BacktestRequest, db: Session = Depends(get_db)) -> dic
     cache_service.set_json(f"backtest:{result['run_id']}", result, ttl_seconds=3600)
     return result
 
+
+
+@app.post("/api/backtest/run-range")
+def api_run_backtest_range(req: BacktestRangeRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Run one independently resolved historical backtest for every available trading date in range."""
+    from datetime import date as date_type
+
+    try:
+        start = date_type.fromisoformat(req.start_date)
+        end = date_type.fromisoformat(req.end_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Dates must use YYYY-MM-DD format") from exc
+    if end < start:
+        raise HTTPException(status_code=400, detail="end_date must be on or after start_date")
+    if req.timeframe_mode not in {"1m", "5m", "both"}:
+        raise HTTPException(status_code=400, detail="timeframe_mode must be 1m, 5m, or both")
+    if req.lots < 1:
+        raise HTTPException(status_code=400, detail="lots must be at least 1")
+
+    dates = db.scalars(
+        select(HistoricalCandle.trading_date)
+        .where(HistoricalCandle.trading_date >= req.start_date)
+        .where(HistoricalCandle.trading_date <= req.end_date)
+        .where(HistoricalCandle.instrument_key == UNDERLYING_KEY)
+        .distinct()
+        .order_by(HistoricalCandle.trading_date.asc())
+    ).all()
+    if not dates:
+        raise HTTPException(status_code=404, detail="No NIFTY spot candles exist in the requested date range")
+
+    daily_results: list[dict[str, Any]] = []
+    skipped_dates: list[dict[str, str]] = []
+    for trade_date in dates:
+        expiry = req.expiry
+        if not expiry:
+            mapped = db.scalars(
+                select(DailyAtmMapping.expiry)
+                .where(DailyAtmMapping.trade_date == trade_date)
+                .where(DailyAtmMapping.expiry_role == "nearest")
+                .where(DailyAtmMapping.status == "ok")
+                .where(DailyAtmMapping.expiry >= trade_date)
+                .order_by(DailyAtmMapping.days_to_expiry.asc(), DailyAtmMapping.expiry.asc())
+            ).all()
+            if mapped:
+                expiry = mapped[0]
+            else:
+                expiry = db.scalar(
+                    select(HistoricalCandle.expiry)
+                    .where(HistoricalCandle.trading_date == trade_date)
+                    .where(HistoricalCandle.option_type.in_(["CE", "PE"]))
+                    .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
+                    .where(HistoricalCandle.expiry.is_not(None))
+                    .where(HistoricalCandle.expiry >= trade_date)
+                    .order_by(HistoricalCandle.expiry.asc())
+                    .limit(1)
+                )
+        if not expiry:
+            skipped_dates.append({"trade_date": trade_date, "reason": "No expiry mapping or option candles"})
+            continue
+
+        ce_strikes = list(req.ce_strikes)
+        pe_strikes = list(req.pe_strikes)
+        if req.all_strikes:
+            available = api_historical_strikes(trade_date, expiry, db)
+            ce_strikes, pe_strikes = available["ce_strikes"], available["pe_strikes"]
+        if not ce_strikes and not pe_strikes:
+            skipped_dates.append({"trade_date": trade_date, "reason": f"No CE/PE contracts for expiry {expiry}"})
+            continue
+
+        full_result = run_backtest(
+            db=db, trade_date=trade_date, expiry=expiry,
+            ce_strikes=ce_strikes, pe_strikes=pe_strikes,
+            timeframe_mode=req.timeframe_mode, lots=req.lots,
+            charges_per_order=req.charges_per_order,
+            allow_incomplete_5m=req.allow_incomplete_5m, persist=True,
+            include_overlays=False,
+        )
+        # Keep range responses bounded: charts are loaded on demand through the
+        # single-day endpoint when the user opens a particular session.
+        daily_results.append({
+            "run_id": full_result["run_id"],
+            "trade_date": trade_date,
+            "expiry": expiry,
+            "ordered_timeframes": full_result["ordered_timeframes"],
+            "sections": {
+                tf: {
+                    "summary": section["summary"],
+                    "trades": section["trades"],
+                    "no_trade_reports": section["no_trade_reports"],
+                }
+                for tf, section in full_result["sections"].items()
+            },
+        })
+
+    timeframes = ["1m", "5m"] if req.timeframe_mode == "both" else [req.timeframe_mode]
+    range_summary: dict[str, Any] = {}
+    for tf in timeframes:
+        trades = [
+            trade
+            for day in daily_results
+            if tf in day.get("sections", {})
+            for trade in day["sections"][tf].get("trades", [])
+        ]
+        closed_trades = [
+            trade for trade in trades
+            if not trade.get("unresolved") and trade.get("net_pnl") is not None
+        ]
+        unresolved_trades = [trade for trade in trades if trade.get("unresolved")]
+        net_values = [float(trade["net_pnl"]) for trade in closed_trades]
+        gross_values = [float(trade.get("gross_pnl") or 0.0) for trade in closed_trades]
+        wins = [value for value in net_values if value > 0]
+        losses = [value for value in net_values if value < 0]
+        gross_profit = sum(value for value in gross_values if value > 0)
+        gross_loss = sum(value for value in gross_values if value < 0)
+
+        # Realized equity is booked at exit time; same-candle exits are grouped
+        # to avoid arbitrary row ordering changing peak-to-trough drawdown.
+        pnl_by_exit: dict[tuple[int, Any], float] = {}
+        for trade in closed_trades:
+            exit_epoch = trade.get("exit_epoch")
+            event_key = (
+                (0, float(exit_epoch))
+                if exit_epoch is not None
+                else (1, str(trade.get("exit_timestamp") or ""))
+            )
+            pnl_by_exit[event_key] = pnl_by_exit.get(event_key, 0.0) + float(trade["net_pnl"])
+
+        equity = 0.0
+        peak = 0.0
+        max_drawdown = 0.0
+        for event_key in sorted(pnl_by_exit):
+            equity += pnl_by_exit[event_key]
+            peak = max(peak, equity)
+            max_drawdown = max(max_drawdown, peak - equity)
+
+        range_summary[tf] = {
+            "trading_days": sum(1 for result in daily_results if tf in result["sections"]),
+            "trades": len(closed_trades),
+            "unresolved_trades": len(unresolved_trades),
+            "winning_trades": len(wins),
+            "losing_trades": len(losses),
+            "win_rate": round((len(wins) / len(closed_trades) * 100.0), 2) if closed_trades else 0.0,
+            "gross_profit": round(gross_profit, 2),
+            "gross_loss": round(gross_loss, 2),
+            "profit_factor": round(gross_profit / abs(gross_loss), 3) if gross_loss else None,
+            "net_pnl": round(sum(net_values), 2),
+            "average_win": round(sum(wins) / len(wins), 2) if wins else 0.0,
+            "average_loss": round(sum(losses) / len(losses), 2) if losses else 0.0,
+            "max_drawdown": round(max_drawdown, 2),
+        }
+
+    return {
+        "start_date": req.start_date, "end_date": req.end_date,
+        "requested_trading_days": len(dates),
+        "completed_trading_days": len(daily_results),
+        "skipped_dates": skipped_dates,
+        "daily_results": daily_results,
+        "summary": range_summary,
+    }
 
 @app.post("/api/backtest/export-csv")
 def api_export_backtest_csv(req: BacktestRequest, db: Session = Depends(get_db)) -> PlainTextResponse:

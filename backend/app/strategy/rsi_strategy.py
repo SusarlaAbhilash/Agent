@@ -32,12 +32,16 @@ def evaluate_entry(
     candle_close: float,
     opposite_rsi: float | None,
     is_candle_complete: bool = True,
+    nifty_prev_rsi: float | None = None,
+    nifty_curr_rsi: float | None = None,
+    require_nifty_rsi: bool = False,
 ) -> EntryEvaluation:
     """
     Entry occurs when ALL three conditions are met on the same confirmed candle:
     1. prev_rsi <= 30.0
     2. curr_rsi > 30.0
     3. candle_close > candle_open (green candle)
+    AND NIFTY spot RSI must recover from <= 30 to > 30 when supplied or explicitly required.
     AND opposite option RSI must NOT be > 60.0 (== 60.0 is allowed; None blocks entry).
     """
     if not is_candle_complete:
@@ -75,6 +79,28 @@ def evaluate_entry(
             opposite_blocked=False,
             opposite_missing=False,
         )
+
+    if require_nifty_rsi or nifty_prev_rsi is not None or nifty_curr_rsi is not None:
+        if nifty_prev_rsi is None or nifty_curr_rsi is None:
+            return EntryEvaluation(
+                condition_met=False,
+                allowed=False,
+                reason="NIFTY spot RSI is missing at the signal timestamp",
+                cross_up_30=True,
+                is_green=is_green,
+                opposite_blocked=False,
+                opposite_missing=False,
+            )
+        if not (nifty_prev_rsi <= 30.0 and nifty_curr_rsi > 30.0):
+            return EntryEvaluation(
+                condition_met=False,
+                allowed=False,
+                reason=f"NIFTY spot RSI did not recover from <= 30 to > 30 (prev={nifty_prev_rsi:.4f}, curr={nifty_curr_rsi:.4f})",
+                cross_up_30=True,
+                is_green=is_green,
+                opposite_blocked=False,
+                opposite_missing=False,
+            )
 
     if not is_green:
         return EntryEvaluation(

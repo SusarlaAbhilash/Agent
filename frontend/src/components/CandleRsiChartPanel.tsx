@@ -64,6 +64,11 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
   const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const luxSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const internalSyncLock = useRef(false);
+  const onInspectCandleRef = useRef<Props["onInspectCandle"]>(onInspectCandle);
+
+  useEffect(() => {
+    onInspectCandleRef.current = onInspectCandle;
+  }, [onInspectCandle]);
 
   const [hovered, setHovered] = useState<CandlePoint | null>(null);
 
@@ -74,6 +79,11 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
     }
     return map;
   }, [candles]);
+
+  const candleByEpochRef = useRef(candleByEpoch);
+  useEffect(() => {
+    candleByEpochRef.current = candleByEpoch;
+  }, [candleByEpoch]);
 
   const latestCandle = candles.length > 0 ? candles[candles.length - 1] : null;
   const activeDisplay = hovered ?? latestCandle;
@@ -119,6 +129,11 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
       ctx.restore();
     }
   }, [showChartPrime, overlays, theme]);
+  const drawChartPrimeBoxesRef = useRef(drawChartPrimeBoxes);
+
+  useEffect(() => {
+    drawChartPrimeBoxesRef.current = drawChartPrimeBoxes;
+  }, [drawChartPrimeBoxes]);
 
   useEffect(() => {
     const cEl = candleContainerRef.current;
@@ -221,8 +236,8 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
         rsiChart,
         candleSeries,
         rsiSeries,
-        getCloseAtTime: (t: number) => candleByEpoch.get(t)?.close,
-        getRsiAtTime: (t: number) => candleByEpoch.get(t)?.rsi ?? undefined,
+        getCloseAtTime: (t: number) => candleByEpochRef.current.get(t)?.close,
+        getRsiAtTime: (t: number) => candleByEpochRef.current.get(t)?.rsi ?? undefined,
       });
     }
 
@@ -250,13 +265,13 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
     const handleCrosshair = (time: Time | undefined) => {
       if (time === undefined) {
         setHovered(null);
-        onInspectCandle?.(null);
+        onInspectCandleRef.current?.(null);
         syncHub?.broadcastCrosshair(chartId, undefined);
         return;
       }
-      const c = candleByEpoch.get(Number(time)) || null;
+      const c = candleByEpochRef.current.get(Number(time)) || null;
       setHovered(c);
-      onInspectCandle?.(c);
+      onInspectCandleRef.current?.(c);
       syncHub?.broadcastCrosshair(chartId, time);
     };
 
@@ -269,7 +284,7 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
         if (canvas) {
           canvas.width = cEl.clientWidth;
           canvas.height = 240;
-          drawChartPrimeBoxes();
+          drawChartPrimeBoxesRef.current();
         }
       }
       if (rEl) rsiChart.applyOptions({ width: rEl.clientWidth });
@@ -283,7 +298,7 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
       candleChart.remove();
       rsiChart.remove();
     };
-  }, [chartId, theme, syncHub, candleByEpoch, onInspectCandle, drawChartPrimeBoxes]);
+  }, [chartId, theme, syncHub]);
 
   // Update candles, RSI, LuxAlgo segments, ChartPrime boxes, and combined markers
   useEffect(() => {
@@ -292,14 +307,19 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
     const rs = rsiSeriesRef.current;
     if (!chart || !cs || !rs) return;
 
-    const candleData = candles.map((c) => ({
+    // Lightweight Charts requires strictly ascending, unique time values.
+    // Keep the last record for any duplicate epoch and sort defensively.
+    const orderedCandles = Array.from(
+      new Map([...candles].sort((a, b) => a.epoch_sec - b.epoch_sec).map((c) => [c.epoch_sec, c])).values()
+    );
+    const candleData = orderedCandles.map((c) => ({
       time: c.epoch_sec as UTCTimestamp,
       open: c.open,
       high: c.high,
       low: c.low,
       close: c.close,
     }));
-    const rsiData = candles
+    const rsiData = orderedCandles
       .filter((c) => c.rsi !== null && c.rsi !== undefined)
       .map((c) => ({
         time: c.epoch_sec as UTCTimestamp,
@@ -341,7 +361,7 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
       }
     }
 
-    const markers: SeriesMarker<Time>[] = candles
+    const markers: SeriesMarker<Time>[] = orderedCandles
       .filter((c) => c.marker === "ENTRY" || c.marker === "EXIT")
       .map((c) =>
         c.marker === "ENTRY"
@@ -350,14 +370,14 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
               position: "belowBar",
               color: "#16a34a",
               shape: "arrowUp",
-              text: `BUY @ ${c.close.toFixed(1)}`,
+              text: `BUY @ ${(c.execution_price ?? c.open).toFixed(1)}`,
             }
           : {
               time: c.epoch_sec as UTCTimestamp,
               position: "aboveBar",
               color: "#dc2626",
               shape: "arrowDown",
-              text: `EXIT @ ${c.close.toFixed(1)}`,
+              text: `EXIT @ ${(c.execution_price ?? c.open).toFixed(1)}`,
             }
       );
 
@@ -389,7 +409,7 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
     cs.setMarkers(markers);
     rs.setData(rsiData);
 
-    if (candles.length > 0) {
+    if (orderedCandles.length > 0) {
       chart.timeScale().fitContent();
       rsiChartRef.current?.timeScale().fitContent();
     }
@@ -476,7 +496,7 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
 
       {/* Candlestick Panel + ChartPrime Canvas Box Overlay */}
       <div className="relative w-full">
-        <div ref={candleContainerRef} className="w-full" />
+        <div ref={candleContainerRef} className="h-[240px] w-full min-w-0" />
         <canvas
           ref={boxCanvasRef}
           className="pointer-events-none absolute left-0 top-0 z-10 h-[240px] w-full"
@@ -494,7 +514,7 @@ export const CandleRsiChartPanel: React.FC<Props> = ({
           <span>RSI (14, Wilder RMA)</span>
           <span>Thresholds: 30 (Entry) / 60 (Exit &amp; Block)</span>
         </div>
-        <div ref={rsiContainerRef} className="w-full" />
+        <div ref={rsiContainerRef} className="h-[125px] w-full min-w-0" />
       </div>
 
       {noTradeMessage && (

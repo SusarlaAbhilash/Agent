@@ -24,7 +24,7 @@ def _make_candles(n: int, base: float = 150.0):
         else:
             o = c + 1.0
         h = max(o, c) + 1.2
-        l = min(o, c) - 1.2
+        low = min(o, c) - 1.2
         candles.append(
             {
                 "timestamp": ts.isoformat(),
@@ -32,7 +32,7 @@ def _make_candles(n: int, base: float = 150.0):
                 "trading_date": ts.date().isoformat(),
                 "open": o,
                 "high": h,
-                "low": l,
+                "low": low,
                 "close": c,
                 "volume": 1000.0 + (i % 7) * 500.0,
             }

@@ -4,6 +4,7 @@ Deterministic Historical Backtest Engine & Manual Verification Builder (Sections
 from __future__ import annotations
 
 import csv
+from collections import defaultdict
 import io
 import uuid
 from dataclasses import dataclass
@@ -44,12 +45,30 @@ class CandleRow:
     source_version: str = "unknown"
 
 
+def _calculate_rsi_series(rows: list[Any], timeframe: str) -> tuple[list[float | None], list[float | None]]:
+    """Calculate RSI and previous RSI; incomplete generated 5m bars are not indicator samples."""
+    complete_indices = [
+        index for index, row in enumerate(rows)
+        if timeframe != "5m" or bool(row[10])
+    ]
+    valid_closes = [float(rows[index][6]) for index in complete_indices]
+    valid_rsi = calculate_wilder_rsi(valid_closes, period=14)
+
+    rsi_by_index: list[float | None] = [None] * len(rows)
+    prev_rsi_by_index: list[float | None] = [None] * len(rows)
+    for position, row_index in enumerate(complete_indices):
+        rsi_by_index[row_index] = valid_rsi[position]
+        prev_rsi_by_index[row_index] = valid_rsi[position - 1] if position > 0 else None
+    return rsi_by_index, prev_rsi_by_index
+
+
 def _load_candle_series_with_warmup(
     db: Session,
     instrument_key: str,
     trade_date: str,
     timeframe: str,
     ind_cfg: IndicatorSetting | None = None,
+    include_overlays: bool = True,
 ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
     """
     Load candles up to and including `trade_date` (strictly NO future candles after `trade_date`),
@@ -87,40 +106,47 @@ def _load_candle_series_with_warmup(
     if not rows:
         return [], "unknown", empty_overlays
 
-    closes = [float(r[6]) for r in rows]
-    rsi_series = calculate_wilder_rsi(closes, period=14)
+    rsi_series, prev_rsi_series = _calculate_rsi_series(rows, timeframe)
     src_ver = str(rows[-1][9])
 
-    full_candles = [
-        {
-            "timestamp": r[0],
-            "epoch_sec": int(r[1]),
-            "trading_date": r[2],
-            "open": float(r[3]),
-            "high": float(r[4]),
-            "low": float(r[5]),
-            "close": float(r[6]),
-            "volume": float(r[7]),
+    if include_overlays:
+        full_candles = [
+            {
+                "timestamp": r[0],
+                "epoch_sec": int(r[1]),
+                "trading_date": r[2],
+                "open": float(r[3]),
+                "high": float(r[4]),
+                "low": float(r[5]),
+                "close": float(r[6]),
+                "volume": float(r[7]),
+            }
+            for r in rows
+        ]
+        cp = compute_chartprime_high_volume_boxes(
+            full_candles,
+            lookback_period=ind_cfg.chartprime_lookback if ind_cfg else 20,
+            vol_len=ind_cfg.chartprime_vol_len if ind_cfg else 2,
+            box_width_mult=ind_cfg.chartprime_box_width if ind_cfg else 1.0,
+        )
+        lux = compute_luxalgo_sr_with_breaks(
+            full_candles,
+            left_bars=ind_cfg.luxalgo_left_bars if ind_cfg else 15,
+            right_bars=ind_cfg.luxalgo_right_bars if ind_cfg else 15,
+            volume_thresh=ind_cfg.luxalgo_volume_thresh if ind_cfg else 20.0,
+            show_breaks=ind_cfg.luxalgo_show_breaks if ind_cfg else True,
+        )
+        cp_bars, lux_bars = cp["bars"], lux["bars"]
+    else:
+        cp = {
+            "bars": [{"delta_volume": 0.0, "support_level": None, "resistance_level": None} for _ in rows],
+            "boxes": [], "markers": [], "events": [], "attribution": None,
         }
-        for r in rows
-    ]
-
-    cp = compute_chartprime_high_volume_boxes(
-        full_candles,
-        lookback_period=ind_cfg.chartprime_lookback if ind_cfg else 20,
-        vol_len=ind_cfg.chartprime_vol_len if ind_cfg else 2,
-        box_width_mult=ind_cfg.chartprime_box_width if ind_cfg else 1.0,
-    )
-    lux = compute_luxalgo_sr_with_breaks(
-        full_candles,
-        left_bars=ind_cfg.luxalgo_left_bars if ind_cfg else 15,
-        right_bars=ind_cfg.luxalgo_right_bars if ind_cfg else 15,
-        volume_thresh=ind_cfg.luxalgo_volume_thresh if ind_cfg else 20.0,
-        show_breaks=ind_cfg.luxalgo_show_breaks if ind_cfg else True,
-    )
-
-    cp_bars = cp["bars"]
-    lux_bars = lux["bars"]
+        lux = {
+            "bars": [{"support": None, "resistance": None, "osc": None} for _ in rows],
+            "resistance_segments": [], "support_segments": [], "markers": [], "events": [], "attribution": None,
+        }
+        cp_bars, lux_bars = cp["bars"], lux["bars"]
 
     day_candles: list[dict[str, Any]] = []
     for idx, r in enumerate(rows):
@@ -129,8 +155,8 @@ def _load_candle_series_with_warmup(
         is_complete = bool(r[10]) if timeframe == "5m" else True
         incomplete_reason = r[11] if timeframe == "5m" else None
         curr_rsi = rsi_series[idx]
-        prev_rsi = rsi_series[idx - 1] if idx > 0 else None
-        o, h, l, c = float(r[3]), float(r[4]), float(r[5]), float(r[6])
+        prev_rsi = prev_rsi_series[idx]
+        o, h, low, c = float(r[3]), float(r[4]), float(r[5]), float(r[6])
         color = "green" if c > o else ("red" if c < o else "doji")
         cp_b = cp_bars[idx]
         lux_b = lux_bars[idx]
@@ -141,7 +167,7 @@ def _load_candle_series_with_warmup(
                 "trading_date": r[2],
                 "open": o,
                 "high": h,
-                "low": l,
+                "low": low,
                 "close": c,
                 "volume": float(r[7]),
                 "oi": float(r[8]) if r[8] is not None else None,
@@ -209,6 +235,7 @@ def resolve_historical_contract(
         .where(Instrument.expiry == expiry)
         .where(Instrument.strike_price == float(strike_price))
         .where(Instrument.option_type == option_type.upper())
+        .where(Instrument.trading_symbol.like("NIFTY %"))
     )
     if inst is not None and (exp_verified is not None or inst.verified):
         return inst
@@ -224,6 +251,7 @@ def resolve_historical_contract(
         .where(HistoricalCandle.expiry == expiry)
         .where(HistoricalCandle.strike_price == float(strike_price))
         .where(HistoricalCandle.option_type == option_type.upper())
+        .where(HistoricalCandle.trading_symbol.like("NIFTY %"))
         .limit(1)
     ).first()
     if candle_row is None:
@@ -268,22 +296,48 @@ def _compute_summary_stats(trades: list[dict[str, Any]]) -> dict[str, Any]:
     net_pnl = sum(t["net_pnl"] or 0.0 for t in completed)
     total_points = sum(t["points"] or 0.0 for t in completed)
 
-    # Equity curve drawdown & streaks
+    # Evaluate realized P&L in exit-time order, not entry-time order.
+    # Trades that close on the same candle are combined for drawdown so the
+    # arbitrary order of simultaneous CE/PE exits cannot distort peak-to-trough risk.
+    def _exit_order_key(trade: dict[str, Any]) -> tuple[int, Any, int, str, float]:
+        exit_epoch = trade.get("exit_epoch")
+        if exit_epoch is not None:
+            primary: tuple[int, Any] = (0, float(exit_epoch))
+        else:
+            primary = (1, str(trade.get("exit_timestamp") or trade.get("entry_timestamp") or ""))
+        return (
+            primary[0],
+            primary[1],
+            int(trade.get("entry_epoch") or 0),
+            str(trade.get("option_type") or ""),
+            float(trade.get("strike_price") or 0.0),
+        )
+
+    chronological_completed = sorted(completed, key=_exit_order_key)
+    realized_by_exit: dict[tuple[int, Any], float] = defaultdict(float)
+    for trade in chronological_completed:
+        exit_epoch = trade.get("exit_epoch")
+        event_key = (
+            (0, float(exit_epoch))
+            if exit_epoch is not None
+            else (1, str(trade.get("exit_timestamp") or trade.get("entry_timestamp") or ""))
+        )
+        realized_by_exit[event_key] += float(trade["net_pnl"] or 0.0)
+
     equity = 0.0
     peak = 0.0
     max_dd = 0.0
+    for event_key in sorted(realized_by_exit):
+        equity += realized_by_exit[event_key]
+        peak = max(peak, equity)
+        max_dd = max(max_dd, peak - equity)
+
     win_streak = 0
     loss_streak = 0
     max_win_streak = 0
     max_loss_streak = 0
-    for t in completed:
-        pnl = float(t["net_pnl"] or 0.0)
-        equity += pnl
-        if equity > peak:
-            peak = equity
-        dd = peak - equity
-        if dd > max_dd:
-            max_dd = dd
+    for trade in chronological_completed:
+        pnl = float(trade["net_pnl"] or 0.0)
         if pnl > 0:
             win_streak += 1
             loss_streak = 0
@@ -314,6 +368,7 @@ def _compute_summary_stats(trades: list[dict[str, Any]]) -> dict[str, Any]:
 def _run_single_leg_backtest(
     candles: list[dict[str, Any]],
     opp_rsi_by_epoch: dict[int, float | None],
+    nifty_rsi_by_epoch: dict[int, tuple[float | None, float | None]],
     instrument: Instrument,
     trade_date: str,
     timeframe: str,
@@ -322,51 +377,62 @@ def _run_single_leg_backtest(
     allow_incomplete_5m: bool,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
     """
-    Execute deterministic backtest on a single option contract series.
-    Returns (trades, annotated_candles_with_verification, no_trade_reason).
+    Execute confirmed-candle signals at the NEXT candle open.
+
+    A signal is only known after its candle closes. Filling at that same close
+    introduces look-ahead/optimistic execution. The next available chronological
+    candle open is therefore the earliest executable price. Signals on the final
+    candle remain unfilled and are reported as such, never fabricated.
     """
     if not candles:
         return [], [], "Required candles were missing"
 
+    candles = sorted(candles, key=lambda item: int(item["epoch_sec"]))
     trades: list[dict[str, Any]] = []
     annotated: list[dict[str, Any]] = []
-
     open_trade: dict[str, Any] | None = None
+    pending_entry: dict[str, Any] | None = None
+    pending_exit: dict[str, Any] | None = None
     saw_cross_above_30 = False
     saw_red_on_cross = False
     saw_opp_above_60 = False
     saw_opp_missing = False
+    saw_nifty_not_recovered = False
 
-    for c in candles:
-        epoch = c["epoch_sec"]
+    for index, candle in enumerate(candles):
+        epoch = int(candle["epoch_sec"])
         opp_rsi = opp_rsi_by_epoch.get(epoch)
-        is_complete = c["is_complete"] or allow_incomplete_5m
-
-        entry_eval = evaluate_entry(
-            prev_rsi=c["prev_rsi"],
-            curr_rsi=c["rsi"],
-            candle_open=c["open"],
-            candle_close=c["close"],
-            opposite_rsi=opp_rsi,
-            is_candle_complete=is_complete,
-        )
-        exit_eval = evaluate_exit(
-            prev_rsi=c["prev_rsi"],
-            curr_rsi=c["rsi"],
-            is_candle_complete=is_complete,
-        )
-
-        if entry_eval.cross_up_30:
-            saw_cross_above_30 = True
-            if not entry_eval.is_green:
-                saw_red_on_cross = True
-            elif entry_eval.opposite_missing:
-                saw_opp_missing = True
-            elif entry_eval.opposite_blocked:
-                saw_opp_above_60 = True
-
+        complete = bool(candle.get("is_complete", True)) or allow_incomplete_5m
         marker: str | None = None
-        if open_trade is None and entry_eval.allowed:
+        execution_note: str | None = None
+
+        # Execute orders scheduled by the previous confirmed candle at this
+        # candle's open. An exit takes precedence over any new entry on this bar.
+        if pending_exit is not None and open_trade is not None:
+            exit_price = float(candle["open"])
+            points = exit_price - float(open_trade["entry_price"])
+            gross = points * quantity
+            net = gross - charges_per_trade
+            trades.append({
+                **open_trade,
+                "exit_timestamp": candle["timestamp"],
+                "exit_epoch": epoch,
+                "exit_price": exit_price,
+                "exit_rsi": pending_exit["signal_rsi"],
+                "exit_signal_timestamp": pending_exit["signal_timestamp"],
+                "exit_signal_price": pending_exit["signal_price"],
+                "points": round(points, 4),
+                "gross_pnl": round(gross, 2),
+                "charges": round(charges_per_trade, 2),
+                "net_pnl": round(net, 2),
+                "exit_explanation": pending_exit["reason"],
+                "unresolved": False,
+            })
+            open_trade = None
+            pending_exit = None
+            marker = "EXIT"
+            execution_note = "Exit filled at next candle open"
+        elif pending_entry is not None and open_trade is None:
             open_trade = {
                 "trade_date": trade_date,
                 "instrument_key": instrument.instrument_key,
@@ -375,75 +441,146 @@ def _run_single_leg_backtest(
                 "strike_price": instrument.strike_price,
                 "expiry": instrument.expiry,
                 "timeframe": timeframe,
-                "entry_timestamp": c["timestamp"],
+                "entry_timestamp": candle["timestamp"],
                 "entry_epoch": epoch,
-                "entry_price": c["close"],  # Signal candle close
-                "entry_rsi": c["rsi"],
+                "entry_price": float(candle["open"]),
+                "entry_rsi": pending_entry["signal_rsi"],
+                "entry_signal_timestamp": pending_entry["signal_timestamp"],
+                "entry_signal_price": pending_entry["signal_price"],
                 "quantity": quantity,
-                "entry_explanation": entry_eval.reason,
+                "entry_explanation": pending_entry["reason"],
             }
+            pending_entry = None
             marker = "ENTRY"
-        elif open_trade is not None and exit_eval.condition_met:
-            exit_price = c["close"]  # Signal candle close
-            pts = exit_price - open_trade["entry_price"]
-            gross = pts * quantity
-            net = gross - charges_per_trade
-            trades.append(
-                {
-                    **open_trade,
-                    "exit_timestamp": c["timestamp"],
-                    "exit_epoch": epoch,
-                    "exit_price": exit_price,
-                    "exit_rsi": c["rsi"],
-                    "points": round(pts, 4),
-                    "gross_pnl": round(gross, 2),
-                    "charges": round(charges_per_trade, 2),
-                    "net_pnl": round(net, 2),
-                    "exit_explanation": exit_eval.reason,
-                    "unresolved": False,
-                }
-            )
-            open_trade = None
-            marker = "EXIT"
+            execution_note = "Entry filled at next candle open"
 
-        annotated.append(
-            {
-                **c,
-                "opposite_rsi": opp_rsi,
-                "entry_satisfied": entry_eval.condition_met,
-                "entry_allowed": entry_eval.allowed,
-                "entry_reason": entry_eval.reason,
-                "exit_satisfied": exit_eval.condition_met,
-                "exit_reason": exit_eval.reason,
-                "marker": marker,
-            }
+        nifty_prev_rsi, nifty_curr_rsi = nifty_rsi_by_epoch.get(epoch, (None, None))
+        entry_eval = evaluate_entry(
+            prev_rsi=candle.get("prev_rsi"),
+            curr_rsi=candle.get("rsi"),
+            candle_open=float(candle["open"]),
+            candle_close=float(candle["close"]),
+            opposite_rsi=opp_rsi,
+            is_candle_complete=complete,
+            nifty_prev_rsi=nifty_prev_rsi,
+            nifty_curr_rsi=nifty_curr_rsi,
+            require_nifty_rsi=True,
+        )
+        exit_eval = evaluate_exit(
+            prev_rsi=candle.get("prev_rsi"),
+            curr_rsi=candle.get("rsi"),
+            is_candle_complete=complete,
         )
 
+        if entry_eval.cross_up_30:
+            saw_cross_above_30 = True
+            if "NIFTY spot RSI did not recover" in entry_eval.reason or "NIFTY spot RSI is missing" in entry_eval.reason:
+                saw_nifty_not_recovered = True
+            if not entry_eval.is_green:
+                saw_red_on_cross = True
+            elif entry_eval.opposite_missing:
+                saw_opp_missing = True
+            elif entry_eval.opposite_blocked:
+                saw_opp_above_60 = True
+
+        # A confirmed signal is queued for the next bar; never filled on its
+        # own close. Avoid queuing while an entry/exit is already pending.
+        # Evaluate the completed candle after applying any open fill. A newly
+        # filled entry can legitimately trigger an exit on this candle's close,
+        # and a position closed at this candle's open can signal a fresh entry.
+        if open_trade is None and pending_entry is None and entry_eval.allowed:
+            pending_entry = {
+                "signal_timestamp": candle["timestamp"],
+                "signal_price": float(candle["close"]),
+                "signal_rsi": float(candle["rsi"]),
+                "reason": entry_eval.reason,
+            }
+        elif open_trade is not None and pending_exit is None and exit_eval.condition_met:
+            pending_exit = {
+                "signal_timestamp": candle["timestamp"],
+                "signal_price": float(candle["close"]),
+                "signal_rsi": float(candle["rsi"]),
+                "reason": exit_eval.reason,
+            }
+
+        annotated.append({
+            **candle,
+            "opposite_rsi": opp_rsi,
+            "entry_satisfied": entry_eval.condition_met,
+            "entry_allowed": entry_eval.allowed,
+            "entry_reason": entry_eval.reason,
+            "exit_satisfied": exit_eval.condition_met,
+            "exit_reason": exit_eval.reason,
+            "marker": marker,
+            "execution_note": execution_note,
+            "execution_price": float(candle["open"]) if marker in {"ENTRY", "EXIT"} else None,
+            "entry_signal_pending": pending_entry is not None,
+            "exit_signal_pending": pending_exit is not None,
+        })
+
+    # Never manufacture a fill after the final historical candle.
+    if pending_entry is not None:
+        trades.append({
+            "trade_date": trade_date,
+            "instrument_key": instrument.instrument_key,
+            "trading_symbol": instrument.trading_symbol,
+            "option_type": instrument.option_type,
+            "strike_price": instrument.strike_price,
+            "expiry": instrument.expiry,
+            "timeframe": timeframe,
+            "entry_timestamp": None,
+            "entry_epoch": None,
+            "entry_price": None,
+            "entry_rsi": pending_entry["signal_rsi"],
+            "entry_signal_timestamp": pending_entry["signal_timestamp"],
+            "entry_signal_price": pending_entry["signal_price"],
+            "quantity": quantity,
+            "entry_explanation": pending_entry["reason"],
+            "exit_timestamp": None,
+            "exit_epoch": None,
+            "exit_price": None,
+            "exit_rsi": None,
+            "points": None,
+            "gross_pnl": None,
+            "charges": 0.0,
+            "net_pnl": None,
+            "exit_explanation": "Entry signal occurred on the final candle; no next candle was available for execution",
+            "unresolved": True,
+            "unfilled_entry": True,
+        })
     if open_trade is not None:
-        trades.append(
-            {
-                **open_trade,
-                "exit_timestamp": None,
-                "exit_epoch": None,
-                "exit_price": None,
-                "exit_rsi": None,
-                "points": None,
-                "gross_pnl": None,
-                "charges": round(charges_per_trade / 2.0, 2),
-                "net_pnl": None,
-                "exit_explanation": "No valid exit occurred before the end of available data",
-                "unresolved": True,
-            }
-        )
+        trades.append({
+            **open_trade,
+            "exit_timestamp": None,
+            "exit_epoch": None,
+            "exit_price": None,
+            "exit_rsi": None,
+            "points": None,
+            "gross_pnl": None,
+            "charges": round(charges_per_trade / 2.0, 2),
+            "net_pnl": None,
+            "exit_explanation": (
+                "Exit signal occurred on the final candle; no next candle was available for execution"
+                if pending_exit
+                else "No valid exit occurred before the end of available data"
+            ),
+            "unresolved": True,
+        })
 
     no_trade_reason: str | None = None
     if not trades:
+        opposite_option_type = "PE" if instrument.option_type == "CE" else "CE"
         if not saw_cross_above_30:
             no_trade_reason = "RSI never crossed above 30"
         elif saw_opp_above_60:
             no_trade_reason = "Opposite-option RSI was above 60"
         elif saw_opp_missing:
-            no_trade_reason = "Required opposite RSI was unavailable"
+            no_trade_reason = f"Required {opposite_option_type} filter RSI was unavailable"
+        elif saw_nifty_not_recovered:
+            no_trade_reason = (
+                f"NIFTY spot RSI did not recover above 30 on the same "
+                f"{instrument.option_type} signal timestamp"
+            )
         elif saw_red_on_cross:
             no_trade_reason = "RSI crossed above 30, but the candle was red"
         else:
@@ -463,6 +600,7 @@ def run_backtest(
     charges_per_order: float = 20.0,
     allow_incomplete_5m: bool = False,
     persist: bool = True,
+    include_overlays: bool = True,
 ) -> dict[str, Any]:
     """
     Run deterministic backtest for 1m, 5m, or both (with 1m first and 5m second).
@@ -482,7 +620,7 @@ def run_backtest(
 
     for tf in timeframes:
         nifty_candles, nifty_ver, nifty_overlays = _load_candle_series_with_warmup(
-            db, UNDERLYING_KEY, trade_date, tf, ind_cfg=ind_cfg
+            db, UNDERLYING_KEY, trade_date, tf, ind_cfg=ind_cfg, include_overlays=include_overlays
         )
         if nifty_ver != "unknown":
             source_data_version = nifty_ver
@@ -495,7 +633,7 @@ def run_backtest(
             inst = resolve_historical_contract(db, trade_date, expiry, strike, "CE")
             if inst:
                 c_series, ver, ov = _load_candle_series_with_warmup(
-                    db, inst.instrument_key, trade_date, tf, ind_cfg=ind_cfg
+                    db, inst.instrument_key, trade_date, tf, ind_cfg=ind_cfg, include_overlays=include_overlays
                 )
                 if ver != "unknown":
                     source_data_version = ver
@@ -507,13 +645,18 @@ def run_backtest(
             inst = resolve_historical_contract(db, trade_date, expiry, strike, "PE")
             if inst:
                 c_series, ver, ov = _load_candle_series_with_warmup(
-                    db, inst.instrument_key, trade_date, tf, ind_cfg=ind_cfg
+                    db, inst.instrument_key, trade_date, tf, ind_cfg=ind_cfg, include_overlays=include_overlays
                 )
                 if ver != "unknown":
                     source_data_version = ver
                 pe_data[strike] = (inst, c_series, ov)
             else:
                 pe_data[strike] = (None, [], {})
+
+        nifty_rsi_by_epoch = {
+            int(c["epoch_sec"]): (c.get("prev_rsi"), c.get("rsi"))
+            for c in nifty_candles
+        }
 
         tf_trades: list[dict[str, Any]] = []
         no_trade_reports: list[dict[str, Any]] = []
@@ -536,7 +679,7 @@ def run_backtest(
                     if opp_tuple is None:
                         opp_inst = resolve_historical_contract(db, trade_date, expiry, strike, "PE")
                         opp_candles = (
-                            _load_candle_series_with_warmup(db, opp_inst.instrument_key, trade_date, cur_tf, ind_cfg=ind_cfg)[0]
+                            _load_candle_series_with_warmup(db, opp_inst.instrument_key, trade_date, cur_tf, ind_cfg=ind_cfg, include_overlays=include_overlays)[0]
                             if opp_inst
                             else []
                         )
@@ -551,7 +694,7 @@ def run_backtest(
                     if opp_tuple is None:
                         opp_inst = resolve_historical_contract(db, trade_date, expiry, strike, "CE")
                         opp_candles = (
-                            _load_candle_series_with_warmup(db, opp_inst.instrument_key, trade_date, cur_tf, ind_cfg=ind_cfg)[0]
+                            _load_candle_series_with_warmup(db, opp_inst.instrument_key, trade_date, cur_tf, ind_cfg=ind_cfg, include_overlays=include_overlays)[0]
                             if opp_inst
                             else []
                         )
@@ -576,6 +719,7 @@ def run_backtest(
             leg_trades, annotated, reason = _run_single_leg_backtest(
                 candles=candles,
                 opp_rsi_by_epoch=opp_map,
+                nifty_rsi_by_epoch=nifty_rsi_by_epoch,
                 instrument=inst,
                 trade_date=trade_date,
                 timeframe=tf,
@@ -627,6 +771,7 @@ def run_backtest(
             leg_trades, annotated, reason = _run_single_leg_backtest(
                 candles=candles,
                 opp_rsi_by_epoch=opp_map,
+                nifty_rsi_by_epoch=nifty_rsi_by_epoch,
                 instrument=inst,
                 trade_date=trade_date,
                 timeframe=tf,
@@ -660,10 +805,18 @@ def run_backtest(
                     }
                 )
 
-        tf_trades.sort(key=lambda t: (t["entry_epoch"], t["option_type"], t["strike_price"]))
+        # Final-bar entry signals have no executable fill and therefore no entry_epoch.
+        # Keep them after real fills without comparing None and int values.
+        tf_trades.sort(
+            key=lambda t: (
+                t["entry_epoch"] if t.get("entry_epoch") is not None else float("inf"),
+                t["option_type"],
+                t["strike_price"],
+            )
+        )
         for idx, t in enumerate(tf_trades, start=1):
             t["trade_number"] = idx
-            if persist:
+            if persist and t.get("entry_timestamp") is not None and t.get("entry_price") is not None:
                 all_db_results.append(
                     BacktestResult(
                         run_id=run_id,
@@ -675,9 +828,13 @@ def run_backtest(
                         option_type=t["option_type"],
                         strike_price=t["strike_price"],
                         expiry=t["expiry"],
+                        entry_signal_timestamp=t.get("entry_signal_timestamp"),
+                        entry_signal_price=t.get("entry_signal_price"),
                         entry_timestamp=t["entry_timestamp"],
                         entry_price=t["entry_price"],
                         entry_rsi=t["entry_rsi"],
+                        exit_signal_timestamp=t.get("exit_signal_timestamp"),
+                        exit_signal_price=t.get("exit_signal_price"),
                         exit_timestamp=t["exit_timestamp"],
                         exit_price=t["exit_price"],
                         exit_rsi=t["exit_rsi"],

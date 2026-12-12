@@ -9,10 +9,11 @@ from sqlalchemy.orm import sessionmaker
 from app.brokers.paper import PaperBrokerAdapter
 from app.config import IST, STRATEGY_VERSION
 from app.db.base import Base
-from app.db.models import ClosedTrade, OpenPosition, Order, Signal, StrategyConfiguration
+from app.db.models import ClosedTrade, OpenPosition, Order, StrategyConfiguration
 from app.live.execution_engine import ExecutionEngine
+from app.indicators.rsi import calculate_wilder_rsi
 from app.live.signal_engine import LiveSignalEngine
-from app.live.strike_selector import SelectedContract, select_best_contract
+from app.live.strike_selector import select_best_contract
 
 
 def _setup_db():
@@ -123,7 +124,7 @@ def test_live_signal_engine_dedup_and_5m_confirmation():
     with Session() as db:
         for i in range(5):
             ts = (start + timedelta(minutes=i)).isoformat()
-            out = sig_eng.process_confirmed_minute_bar_bundle(
+            sig_eng.process_confirmed_minute_bar_bundle(
                 db,
                 active_timeframe="5m",
                 nifty_candle={"instrument_key": "NSE_INDEX|Nifty 50", "trading_symbol": "NIFTY 50", "timestamp": ts, "open": 25800, "high": 25810, "low": 25795, "close": 25805, "volume": 0},
@@ -148,3 +149,239 @@ def test_live_signal_engine_dedup_and_5m_confirmation():
                 pe_candle={"instrument_key": "PE_1", "trading_symbol": "NIFTY 25800 PE", "timestamp": ts, "open": 140, "high": 142, "low": 139, "close": 141, "volume": 100},
             )
             assert dup_out["ce_1m"] is None
+
+
+
+def test_live_engine_can_enter_both_ce_and_pe_when_spot_and_opposite_filters_pass():
+    Session = _setup_db()
+    broker = PaperBrokerAdapter()
+    execution = ExecutionEngine(broker=broker)
+    signal_engine = LiveSignalEngine(execution_engine=execution)
+
+    ce_meta = {
+        "instrument_key": "CE_LIVE",
+        "trading_symbol": "NIFTY 25800 CE",
+        "option_type": "CE",
+        "strike_price": 25800.0,
+        "expiry": "2025-12-02",
+    }
+    pe_meta = {
+        "instrument_key": "PE_LIVE",
+        "trading_symbol": "NIFTY 25800 PE",
+        "option_type": "PE",
+        "strike_price": 25800.0,
+        "expiry": "2025-12-02",
+    }
+    start = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+
+    with Session() as db:
+        latest = None
+        for index in range(16):
+            timestamp = (start + timedelta(minutes=index)).isoformat()
+            # 14 consecutive down moves seed RSI below 30; the next strong
+            # green recovery candle crosses above 30 on all three synchronized series.
+            close = 200.0 - (index * 2.0) if index < 15 else 197.0
+            open_price = close - 5.0 if index == 15 else close
+            candle = {
+                "timestamp": timestamp,
+                "open": open_price,
+                "high": max(open_price, close) + 1.0,
+                "low": min(open_price, close) - 1.0,
+                "close": close,
+                "volume": 1000.0,
+            }
+            latest = signal_engine.process_confirmed_minute_bar_bundle(
+                db,
+                active_timeframe="1m",
+                nifty_candle={
+                    **candle,
+                    "instrument_key": "NSE_INDEX|Nifty 50",
+                    "trading_symbol": "NIFTY 50",
+                },
+                ce_contract=ce_meta,
+                ce_candle={**candle, "instrument_key": "CE_LIVE", "trading_symbol": "NIFTY 25800 CE"},
+                pe_contract=pe_meta,
+                pe_candle={**candle, "instrument_key": "PE_LIVE", "trading_symbol": "NIFTY 25800 PE"},
+            )
+
+        assert latest is not None
+        entries = [event for event in latest["events"] if event["type"] == "ENTRY"]
+        assert len(entries) == 2
+        orders = db.scalars(select(Order)).all()
+        assert {order.option_type for order in orders} == {"CE", "PE"}
+        assert all(order.status == "FILLED" for order in orders)
+        positions = db.scalars(select(OpenPosition)).all()
+        assert {position.option_type for position in positions} == {"CE", "PE"}
+
+def test_daily_capital_limit_counts_closed_trades():
+    Session = _setup_db()
+    engine = ExecutionEngine(broker=PaperBrokerAdapter())
+    today = datetime.now(IST).date().isoformat()
+
+    with Session() as db:
+        cfg = db.scalar(select(StrategyConfiguration).where(StrategyConfiguration.name == "default"))
+        assert cfg is not None
+        cfg.max_daily_capital = 20_000.0
+        db.add(
+            ClosedTrade(
+                trade_id="CLOSED-TODAY-001",
+                mode="PAPER",
+                instrument_key="CE_CLOSED",
+                trading_symbol="NIFTY 25800 CE",
+                option_type="CE",
+                strike_price=25800.0,
+                expiry="2026-12-17",
+                timeframe="1m",
+                quantity=75,
+                entry_timestamp=f"{today}T09:30:00+05:30",
+                exit_timestamp=f"{today}T09:45:00+05:30",
+                entry_price=140.0,
+                exit_price=145.0,
+                entry_rsi=35.0,
+                exit_rsi=60.0,
+                gross_pnl=375.0,
+                charges=40.0,
+                net_pnl=335.0,
+                exit_reason="Test close",
+            )
+        )
+        db.commit()
+
+        allowed, reason = engine.validate_entry_risk(
+            db,
+            cfg,
+            instrument_key="CE_NEW",
+            option_type="CE",
+            expiry="2026-12-17",
+            quantity=75,
+            reference_price=140.0,
+        )
+
+        assert allowed is False
+        assert reason.startswith("Daily capital limit")
+
+def test_live_rsi_history_seed_matches_wilder_for_1m_and_5m():
+    engine = LiveSignalEngine(execution_engine=ExecutionEngine(broker=PaperBrokerAdapter()))
+    start = datetime(2025, 11, 26, 9, 15, tzinfo=IST)
+    candles = []
+    closes = []
+
+    for index in range(80):
+        close = 100.0 + ((index % 9) * 0.7) - ((index % 4) * 0.2)
+        ts = (start + timedelta(minutes=index)).isoformat()
+        closes.append(close)
+        candles.append(
+            {
+                "instrument_key": "NSE_INDEX|Nifty 50",
+                "trading_symbol": "NIFTY 50",
+                "timestamp": ts,
+                "open": close - 0.2,
+                "high": close + 0.8,
+                "low": close - 0.7,
+                "close": close,
+                "volume": 0.0,
+                "oi": None,
+            }
+        )
+
+    engine.seed_instrument_history(candles)
+    series = engine.series_by_key["NSE_INDEX|Nifty 50"]
+    expected_1m = calculate_wilder_rsi(closes, period=14)[-1]
+    expected_5m_closes = closes[4::5]
+    expected_5m = calculate_wilder_rsi(expected_5m_closes, period=14)[-1]
+
+    assert len(series.candles_1m) == 80
+    assert len(series.candles_5m) == 16
+    assert series.rsi_1m.current_rsi == expected_1m
+    assert series.rsi_5m.current_rsi == expected_5m
+
+    engine.reset_series()
+    assert engine.series_by_key == {}
+
+def test_risk_gate_rejects_non_positive_or_non_finite_reference_prices():
+    Session = _setup_db()
+    engine = ExecutionEngine(broker=PaperBrokerAdapter())
+
+    with Session() as db:
+        cfg = db.scalar(select(StrategyConfiguration).where(StrategyConfiguration.name == "default"))
+        assert cfg is not None
+        for price in (0.0, -1.0, float("nan"), float("inf")):
+            allowed, reason = engine.validate_entry_risk(
+                db,
+                cfg,
+                instrument_key="CE_PRICE_CHECK",
+                option_type="CE",
+                expiry="2026-12-17",
+                quantity=75,
+                reference_price=price,
+            )
+            assert allowed is False
+            assert reason == "Invalid reference price"
+
+
+def test_execution_mode_must_match_active_broker_for_entry_close_and_reconcile():
+    Session = _setup_db()
+
+    class UpstoxAdapterTestDouble(PaperBrokerAdapter):
+        name = "upstox"
+
+    paper_engine = ExecutionEngine(broker=PaperBrokerAdapter())
+    upstox_test_engine = ExecutionEngine(broker=UpstoxAdapterTestDouble())
+
+    with Session() as db:
+        cfg = db.scalar(select(StrategyConfiguration).where(StrategyConfiguration.name == "default"))
+        assert cfg is not None
+        cfg.paper_trading = False
+        cfg.live_trading_enabled = True
+        db.commit()
+
+        blocked_entry = paper_engine.submit_entry_order(
+            db,
+            "SIG-LIVE-BLOCKED",
+            "NSE_FO|PAPER|NIFTY",
+            "NIFTY 25800 CE",
+            "CE",
+            25800.0,
+            "2026-12-17",
+            "1m",
+            "2026-12-12T09:30:00+05:30",
+            140.0,
+            35.0,
+        )
+        assert blocked_entry["status"] == "BLOCKED_BY_RISK"
+        assert "requires the upstox broker adapter" in blocked_entry["reason"]
+        assert db.scalar(select(Order)) is None
+        assert db.scalar(select(OpenPosition)) is None
+
+        live_entry = upstox_test_engine.submit_entry_order(
+            db,
+            "SIG-LIVE-TEST",
+            "NSE_FO|UPSTOX-TEST|NIFTY",
+            "NIFTY 25800 CE",
+            "CE",
+            25800.0,
+            "2026-12-17",
+            "1m",
+            "2026-12-12T09:31:00+05:30",
+            140.0,
+            35.0,
+        )
+        assert live_entry["status"] == "FILLED"
+        position = db.scalar(select(OpenPosition))
+        assert position is not None and position.mode == "LIVE"
+        existing_order_count = len(db.scalars(select(Order)).all())
+
+        blocked_close = paper_engine.close_position(
+            db,
+            live_entry["trade_id"],
+            "2026-12-12T09:32:00+05:30",
+            145.0,
+            60.0,
+            "Mode-mismatch regression test",
+        )
+        assert blocked_close["status"] == "BLOCKED_BROKER_MODE_MISMATCH"
+        assert db.scalar(select(OpenPosition)) is not None
+        assert len(db.scalars(select(Order)).all()) == existing_order_count
+
+        blocked_reconciliation = paper_engine.reconcile_positions(db)
+        assert blocked_reconciliation["status"] == "BLOCKED_BROKER_MODE_MISMATCH"
